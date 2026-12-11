@@ -1,0 +1,37 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend build
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Large pretrained AI weights & caches (downloadable in UI / setup.sh)
+models/*.pth
+models/*.onnx
+models/hf_cache/
+models/akochan_tactics/
+
+# Third-party cloned & compiled engines (reproducible via setup.sh)
+vendor/
+
+# Personal replay logs
+data/replays/*.json
+data/replays/*.jsonl
+
+# Rust build artifacts (for upcoming self-built engine_rs/)
+target/
+engine_rs/target/
+*.dylib
+*.so
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.log

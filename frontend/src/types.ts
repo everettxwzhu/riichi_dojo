@@ -1,0 +1,278 @@
+export interface EngineInfo {
+  id: string;
+  name: string;
+  kind: 'builtin' | 'mortal' | 'akochan';
+  available: boolean;
+  description: string;
+  supports_review: boolean;
+  detail: string;
+}
+
+export interface MortalModelCatalogItem {
+  key: string;
+  engine_id: string;
+  filename: string;
+  name: string;
+  style: string;
+  repo: string;
+  repo_file: string;
+  size_hint: string;
+  description: string;
+  installed: boolean;
+  available: boolean;
+  file_size_mb: number | null;
+  downloading: boolean;
+  download_error: string;
+}
+
+export interface TileItem {
+  tid: number;
+  pai: string;
+  is_red: boolean;
+}
+
+export interface DiscardItem {
+  pai: string;
+  tsumogiri: boolean;
+  is_riichi: boolean;
+  called: boolean;
+}
+
+export interface MeldItem {
+  type: string;
+  tiles: string[];
+  called_tile: string | null;
+  from_who: number | null;
+  opened: boolean;
+}
+
+export interface LegalActionItem {
+  index: number;
+  type: string;
+  label: string;
+  tile: string | null;
+  tile_id: number | null;
+  consume_tiles: string[];
+  mjai: Record<string, unknown>;
+  action_key: string;
+}
+
+export interface SeatView {
+  seat: number;
+  name: string;
+  engine_id: string;
+  wind: string;
+  score: number;
+  is_oya: boolean;
+  is_riichi: boolean;
+  hand_count: number;
+  hand: TileItem[];
+  drawn_tile: TileItem | null;
+  discards: DiscardItem[];
+  melds: MeldItem[];
+}
+
+export interface WaitTile {
+  tile: string;
+  remaining: number;
+}
+
+export interface DiscardHint {
+  shanten: number;
+  is_tenpai: boolean;
+  waits: WaitTile[];
+  ukeire_total: number;
+}
+
+export interface CandidateAdvice {
+  action_key: string;
+  label: string;
+  mjai: Record<string, unknown>;
+  prob: number;
+  q_value: number | null;
+  ev: number | null;
+  deal_in_prob: number | null;
+  is_best: boolean;
+}
+
+export interface CoachAdvice {
+  engine_id: string;
+  engine_name: string;
+  step_id: number;
+  best_action_key: string;
+  best_label: string;
+  candidates: CandidateAdvice[];
+  shanten: number;
+  note: string;
+  elapsed_ms: number;
+}
+
+export interface WinnerDetail {
+  seat: number;
+  name: string;
+  is_oya: boolean;
+  is_tsumo: boolean;
+  from_seat: number;
+  winning_tile: string;
+  hand: string[];
+  melds: MeldItem[];
+  han: number;
+  fu: number;
+  points: number;
+  base_points: number;
+  tsumo_ko: number;
+  tsumo_oya: number;
+  score_text: string;
+  tier_label: string;
+  yaku: { name: string; han?: number; is_dora?: boolean; jp?: string }[];
+  yakuman: boolean;
+  dora_indicators: string[];
+  ura_dora_indicators: string[];
+  honba: number;
+  riichi_sticks: number;
+  is_riichi: boolean;
+  round_wind: string;
+  seat_wind: string;
+}
+
+export interface RoundSummary {
+  kind: 'hora' | 'ryukyoku';
+  reason: string;
+  kyoku_label: string;
+  honba?: number;
+  kyotaku_total?: number;
+  start_scores?: number[];
+  riichi_spent?: number[];
+  deltas: number[];
+  net_deltas?: number[];
+  scores_after: number[];
+  winners: WinnerDetail[];
+  tenpai_seats: number[];
+  all_hands: string[][];
+}
+
+export interface GameSummary {
+  game_id: string;
+  replay_id: string;
+  scores: number[];
+  ranks: number[];
+  names: string[];
+  seat_engines: string[];
+}
+
+export interface TenhouToggles {
+  auto_win: boolean;
+  no_call: boolean;
+  auto_tsumogiri: boolean;
+}
+
+export interface TableState {
+  game_id: string;
+  status: 'playing' | 'round_end' | 'game_end';
+  mode: string;
+  step_id: number;
+  round_wind: string;
+  kyoku_number: number;
+  kyoku_label: string;
+  honba: number;
+  riichi_sticks: number;
+  oya: number;
+  remaining_tiles: number;
+  dora_indicators: string[];
+  dora_tiles: string[];
+  human_seat: number;
+  current_turn: number;
+  coach_engine: string;
+  coach_mode: 'off' | 'peek' | 'live';
+  players: SeatView[];
+  legal_actions: LegalActionItem[];
+  discard_hints: Record<string, DiscardHint>;
+  shanten: number;
+  is_tenpai: boolean;
+  waits: WaitTile[];
+  last_banner: { id?: number; seat: number; text: string; kind: string; step_id: number } | null;
+  round_summary: RoundSummary | null;
+  game_summary: GameSummary | null;
+  coach_advice: CoachAdvice | null;
+  tenhou_toggles: TenhouToggles;
+}
+
+export interface GameConfig {
+  mode: '4p-red-east' | '4p-red-half';
+  human_seat: number;
+  seat_engines: string[];
+  coach_engine: string;
+  coach_mode: 'off' | 'peek' | 'live';
+  ai_delay_ms: number;
+}
+
+export interface ReplayMeta {
+  replay_id: string;
+  created_at: string;
+  mode: string;
+  human_seat: number;
+  names: string[];
+  seat_engines: string[];
+  final_scores: number[];
+  ranks: number[];
+  event_count: number;
+  kyoku_count: number;
+}
+
+export interface ReplayFrame {
+  frame_index: number;
+  event_index: number;
+  kyoku_index: number;
+  kyoku_label: string;
+  turn_in_kyoku: number;
+  round_wind: string;
+  kyoku_number: number;
+  honba: number;
+  riichi_sticks: number;
+  oya: number;
+  remaining_tiles: number;
+  dora_indicators: string[];
+  dora_tiles: string[];
+  current_turn: number;
+  event: Record<string, unknown>;
+  caption: string;
+  players: SeatView[];
+}
+
+export interface ReplayData {
+  replay_id: string;
+  meta: ReplayMeta;
+  kyokus: { kyoku_index: number; kyoku_label: string; frame_index: number }[];
+  frames: ReplayFrame[];
+}
+
+export interface ReviewDecisionPoint {
+  frame_index: number;
+  kyoku_index: number;
+  kyoku_label: string;
+  turn_in_kyoku: number;
+  player_id: number;
+  actual_action_key: string;
+  actual_label: string;
+  actual_mjai: Record<string, unknown>;
+  best_action_key: string;
+  best_label: string;
+  is_match: boolean;
+  ev_diff: number;
+  severity: 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+  candidates: CandidateAdvice[];
+}
+
+export interface ReviewReport {
+  replay_id: string;
+  engine_id: string;
+  engine_name: string;
+  player_id: number;
+  total_decisions: number;
+  matched_decisions: number;
+  match_rate: number;
+  mistakes_count: number;
+  blunders_count: number;
+  rating: number;
+  decisions: ReviewDecisionPoint[];
+}

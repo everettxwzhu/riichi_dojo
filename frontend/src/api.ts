@@ -1,0 +1,101 @@
+import type {
+  CoachAdvice,
+  EngineInfo,
+  GameConfig,
+  MortalModelCatalogItem,
+  ReplayData,
+  ReplayMeta,
+  ReviewReport,
+  TableState,
+  TenhouToggles,
+} from './types';
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `请求失败 (${res.status})`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getEngines: () => jsonFetch<EngineInfo[]>('/api/engines'),
+  getModelsCatalog: () => jsonFetch<MortalModelCatalogItem[]>('/api/models/catalog'),
+  downloadModel: (key: string) =>
+    jsonFetch<{ ok: boolean; downloading?: boolean; already_installed?: boolean }>(`/api/models/download/${encodeURIComponent(key)}`, {
+      method: 'POST',
+    }),
+
+  createGame: (config: GameConfig) =>
+    jsonFetch<{ game_id: string; state: TableState }>('/api/games', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    }),
+
+  sendAction: (gameId: string, actionIndex: number) =>
+    jsonFetch<TableState>(`/api/games/${gameId}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action_index: actionIndex }),
+    }),
+
+  nextRound: (gameId: string) =>
+    jsonFetch<TableState>(`/api/games/${gameId}/next-round`, { method: 'POST' }),
+
+  peekCoach: (gameId: string) =>
+    jsonFetch<{ advice: CoachAdvice | null }>(`/api/games/${gameId}/coach/peek`, { method: 'POST' }),
+
+  updateCoachSettings: (gameId: string, settings: { engine_id?: string; mode?: string }) =>
+    jsonFetch<TableState>(`/api/games/${gameId}/coach/settings`, {
+      method: 'POST',
+      body: JSON.stringify(settings),
+    }),
+
+  updateToggles: (gameId: string, toggles: Partial<TenhouToggles>) =>
+    jsonFetch<TableState>(`/api/games/${gameId}/toggles`, {
+      method: 'POST',
+      body: JSON.stringify(toggles),
+    }),
+
+  saveReplayNow: (gameId: string) =>
+    jsonFetch<{ replay_id: string }>(`/api/games/${gameId}/save-replay`, { method: 'POST' }),
+
+  listReplays: () => jsonFetch<ReplayMeta[]>('/api/replays'),
+  getReplay: (replayId: string) => jsonFetch<ReplayData>(`/api/replays/${replayId}`),
+  deleteReplay: (replayId: string) =>
+    jsonFetch<{ ok: boolean; replay_id: string }>(`/api/replays/${encodeURIComponent(replayId)}`, {
+      method: 'DELETE',
+    }),
+  importReplay: (jsonl: string, name: string, humanSeat: number) =>
+    jsonFetch<{ replay_id: string }>('/api/replays/import', {
+      method: 'POST',
+      body: JSON.stringify({ jsonl, name, human_seat: humanSeat }),
+    }),
+  analyzeReplay: (replayId: string, engineId: string, playerId: number) =>
+    jsonFetch<ReviewReport>(`/api/replays/${replayId}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify({ engine_id: engineId, player_id: playerId }),
+    }),
+};
+
+export function gameWsUrl(gameId: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws/games/${gameId}`;
+}
+
+export const WIND_ZH: Record<string, string> = {
+  E: '东',
+  S: '南',
+  W: '西',
+  N: '北',
+};
+
+export const TILE_ZH: Record<string, string> = {
+  '1m': '1万', '2m': '2万', '3m': '3万', '4m': '4万', '5m': '5万', '5mr': '赤5万', '6m': '6万', '7m': '7万', '8m': '8万', '9m': '9万',
+  '1p': '1筒', '2p': '2筒', '3p': '3筒', '4p': '4筒', '5p': '5筒', '5pr': '赤5筒', '6p': '6筒', '7p': '7筒', '8p': '8筒', '9p': '9筒',
+  '1s': '1索', '2s': '2索', '3s': '3索', '4s': '4索', '5s': '5索', '5sr': '赤5索', '6s': '6索', '7s': '7索', '8s': '8索', '9s': '9索',
+  E: '东', S: '南', W: '西', N: '北', P: '白', F: '发', C: '中',
+};

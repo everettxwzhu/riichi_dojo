@@ -1,0 +1,430 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Brain, Calculator, Cpu, HelpCircle, History, Home, RotateCcw } from 'lucide-react';
+import { api, gameWsUrl } from './api';
+import { CoachPanel } from './components/CoachPanel';
+import { LobbyPage, type StartMatchOptions } from './components/LobbyPage';
+import { MahjongTable } from './components/MahjongTable';
+import { ModelManagerModal } from './components/ModelManagerModal';
+import { ReviewWorkspace } from './components/ReviewWorkspace';
+import type { CoachAdvice, EngineInfo, GameConfig, TableState, TenhouToggles } from './types';
+
+export default function App() {
+  const [view, setView] = useState<'lobby' | 'play' | 'review'>('lobby');
+  const [engines, setEngines] = useState<EngineInfo[]>([]);
+  const [gameState, setGameState] = useState<TableState | null>(null);
+  const [lastConfig, setLastConfig] = useState<GameConfig | null>(null);
+  const [showHelpers, setShowHelpers] = useState(false);
+  const [showCoachDrawer, setShowCoachDrawer] = useState(false);
+  const [scoreQuizEnabled, setScoreQuizEnabled] = useState(true);
+  const [peekedAdvice, setPeekedAdvice] = useState<CoachAdvice | null>(null);
+  const [peeking, setPeeking] = useState(false);
+  const [showModels, setShowModels] = useState(false);
+  const [reviewReplayId, setReviewReplayId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string>('');
+
+  const wsRef = useRef<WebSocket | null>(null);
+
+  const loadEngines = useCallback(async () => {
+    try {
+      const list = await api.getEngines();
+      setEngines(list);
+      return list;
+    } catch (e) {
+      setErrorMsg(`无法连接本地服务：${e instanceof Error ? e.message : String(e)}`);
+      return [];
+    }
+  }, []);
+
+  useEffect(() => {
+    loadEngines();
+    return () => {
+      wsRef.current?.close();
+    };
+  }, [loadEngines]);
+
+  const connectGameWs = useCallback((gameId: string) => {
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    const ws = new WebSocket(gameWsUrl(gameId));
+    wsRef.current = ws;
+
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === 'state') {
+          setGameState(msg.state);
+          setPeekedAdvice(null);
+        } else if (msg.type === 'coach') {
+          setPeekedAdvice(msg.advice);
+          setPeeking(false);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    ws.onerror = () => {
+      setErrorMsg('WebSocket 连接中断，请返回大厅重新开局');
+    };
+  }, []);
+
+  const handleStartMatch = useCallback(
+    async ({ config, showHelpers: helpers, showCoachDrawer: drawer }: StartMatchOptions) => {
+      setErrorMsg('');
+      setLastConfig(config);
+      setShowHelpers(helpers);
+      setShowCoachDrawer(drawer);
+      setView('play');
+      setGameState(null);
+      try {
+        const res = await api.createGame(config);
+        setGameState(res.state);
+        setPeekedAdvice(null);
+        connectGameWs(res.game_id);
+      } catch (e) {
+        setErrorMsg(`开局失败：${e instanceof Error ? e.message : String(e)}`);
+        setView('lobby');
+      }
+    },
+    [connectGameWs],
+  );
+
+  const handleRematch = async () => {
+    if (!lastConfig) {
+      setView('lobby');
+      return;
+    }
+    await handleStartMatch({
+      config: lastConfig,
+      showHelpers,
+      showCoachDrawer,
+    });
+  };
+
+  const handleBackToLobby = () => {
+    wsRef.current?.close();
+    wsRef.current = null;
+    setView('lobby');
+  };
+
+  const sendWs = (payload: Record<string, unknown>) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  };
+
+  const handleAction = async (actionIndex: number) => {
+    if (!gameState) return;
+    if (!sendWs({ type: 'action', action_index: actionIndex })) {
+      const st = await api.sendAction(gameState.game_id, actionIndex);
+      setGameState(st);
+    }
+  };
+
+  const handleNextRound = async () => {
+    if (!gameState) return;
+    if (!sendWs({ type: 'next_round' })) {
+      const st = await api.nextRound(gameState.game_id);
+      setGameState(st);
+    }
+  };
+
+  const handlePeek = async () => {
+    if (!gameState) return;
+    setPeeking(true);
+    try {
+      const res = await api.peekCoach(gameState.game_id);
+      setPeekedAdvice(res.advice);
+    } finally {
+      setPeeking(false);
+    }
+  };
+
+  const handleChangeCoachEngine = async (engineId: string) => {
+    if (!gameState) return;
+    const st = await api.updateCoachSettings(gameState.game_id, { engine_id: engineId });
+    setGameState(st);
+    setPeekedAdvice(null);
+  };
+
+  const handleChangeCoachMode = async (mode: 'off' | 'peek' | 'live') => {
+    if (!gameState) return;
+    const st = await api.updateCoachSettings(gameState.game_id, { mode });
+    setGameState(st);
+    if (mode !== 'peek') setPeekedAdvice(null);
+  };
+
+  const handleToggleCoachDrawer = async () => {
+    const nextOpen = !showCoachDrawer;
+    setShowCoachDrawer(nextOpen);
+    if (gameState) {
+      const targetMode = nextOpen
+        ? gameState.coach_mode === 'off'
+          ? 'live'
+          : gameState.coach_mode
+        : 'off';
+      const st = await api.updateCoachSettings(gameState.game_id, { mode: targetMode });
+      setGameState(st);
+    }
+  };
+
+  const handleToggle = async (key: keyof TenhouToggles, value: boolean) => {
+    if (!gameState) return;
+    const st = await api.updateToggles(gameState.game_id, { [key]: value });
+    setGameState(st);
+  };
+
+  const handleSaveAndReview = async () => {
+    if (!gameState) return;
+    const res = await api.saveReplayNow(gameState.game_id);
+    setReviewReplayId(res.replay_id);
+    setView('review');
+  };
+
+  const openReview = (replayId?: string) => {
+    if (replayId) setReviewReplayId(replayId);
+    setView('review');
+  };
+
+  const activeCoachAdvice =
+    showCoachDrawer && gameState
+      ? gameState.coach_mode === 'live'
+        ? gameState.coach_advice
+        : gameState.coach_mode === 'peek'
+          ? peekedAdvice
+          : null
+      : null;
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#081310] text-stone-100 overflow-hidden">
+      {/* Unified Slim Header (ultra-minimal during pure match, full nav in lobby/review) */}
+      <header className="h-11 bg-[#0b1815] border-b border-emerald-900/60 px-3.5 flex items-center justify-between shrink-0">
+        {view === 'play' ? (
+          <>
+            <div className="flex items-center gap-2.5 text-xs">
+              <button
+                type="button"
+                onClick={handleBackToLobby}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                返回大厅
+              </button>
+              <span className="text-stone-400">
+                {gameState?.mode === '4p-red-half' ? '四麻半庄 · 赤' : '四麻东风 · 赤'}
+              </span>
+              {gameState && gameState.human_seat < 0 && (
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[11px]">
+                  4 AI 观战中
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              {gameState && gameState.human_seat >= 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setScoreQuizEnabled((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${
+                      scoreQuizEnabled
+                        ? 'bg-amber-600/35 border-amber-400/60 text-amber-100'
+                        : 'bg-white/5 border-white/10 text-stone-400 hover:text-stone-200'
+                    }`}
+                    title="自己胡牌时先让你自己尝试报番数与点数"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    报点练习
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHelpers((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${
+                      showHelpers
+                        ? 'bg-emerald-700/40 border-emerald-400/60 text-emerald-100'
+                        : 'bg-white/5 border-white/10 text-stone-400 hover:text-stone-200'
+                    }`}
+                    title="开关向听数与悬停进张辅助提示"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    牌效提示
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleCoachDrawer}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${
+                      showCoachDrawer
+                        ? 'bg-emerald-600 border-emerald-400 text-white font-semibold'
+                        : 'bg-white/5 border-white/10 text-stone-300 hover:text-white'
+                    }`}
+                  >
+                    <Brain className="w-3.5 h-3.5" />
+                    AI 指导
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                disabled={!gameState}
+                onClick={handleSaveAndReview}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 hover:text-white cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5" />
+                复盘
+              </button>
+              <button
+                type="button"
+                onClick={handleRematch}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 hover:text-white cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                重开
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
+                <div className="w-6 h-6 rounded bg-emerald-600 flex items-center justify-center font-black text-xs text-white shadow">
+                  雀
+                </div>
+                <span className="font-bold tracking-wide text-sm text-stone-100">雀道 · 本地日麻</span>
+              </div>
+
+              <nav className="flex items-center gap-1 bg-black/35 p-0.5 rounded-lg border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setView('lobby')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'lobby'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  <Home className="w-3.5 h-3.5" />
+                  对局大厅
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('review')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'review'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  牌谱复盘
+                </button>
+              </nav>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowModels(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
+              >
+                <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+                模型库
+              </button>
+            </div>
+          </>
+        )}
+      </header>
+
+      {errorMsg && (
+        <div className="bg-red-950/85 border-b border-red-500/40 px-4 py-1.5 text-xs text-red-200 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg('')} className="underline cursor-pointer">
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* Active View */}
+      {view === 'lobby' && (
+        <LobbyPage
+          engines={engines}
+          onStartMatch={handleStartMatch}
+          onOpenReview={openReview}
+          onOpenModels={() => setShowModels(true)}
+        />
+      )}
+
+      {view === 'play' && (
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          <div className="flex-1 min-w-0 min-h-0">
+            {gameState ? (
+              <MahjongTable
+                kyokuLabel={gameState.kyoku_label}
+                honba={gameState.honba}
+                riichiSticks={gameState.riichi_sticks}
+                remainingTiles={gameState.remaining_tiles}
+                doraIndicators={gameState.dora_indicators}
+                currentTurn={gameState.current_turn}
+                perspectiveSeat={gameState.human_seat >= 0 ? gameState.human_seat : 0}
+                players={gameState.players}
+                modeLabel={gameState.mode === '4p-red-half' ? '半庄·赤' : '东风·赤'}
+                status={gameState.status}
+                legalActions={gameState.legal_actions}
+                discardHints={gameState.discard_hints}
+                shanten={gameState.shanten}
+                isTenpai={gameState.is_tenpai}
+                waits={gameState.waits}
+                lastBanner={gameState.last_banner}
+                roundSummary={gameState.round_summary}
+                gameSummary={gameState.game_summary}
+                coachAdvice={activeCoachAdvice}
+                tenhouToggles={gameState.tenhou_toggles}
+                revealAllHands={gameState.human_seat < 0}
+                showHelpers={showHelpers}
+                scoreQuizEnabled={scoreQuizEnabled}
+                onAction={handleAction}
+                onNextRound={handleNextRound}
+                onToggle={handleToggle}
+                onNewGame={handleBackToLobby}
+                onOpenReview={openReview}
+              />
+            ) : (
+              <div className="w-full h-full tenhou-felt flex items-center justify-center text-stone-200 text-sm">
+                正在初始化牌桌与 AI 引擎…
+              </div>
+            )}
+          </div>
+
+          {/* Right Coach Panel ONLY rendered when user enabled AI 指导 (hidden in Pure Play!) */}
+          {showCoachDrawer && gameState && gameState.human_seat >= 0 && (
+            <CoachPanel
+              state={gameState}
+              engines={engines}
+              peekedAdvice={peekedAdvice}
+              peeking={peeking}
+              onChangeCoachEngine={handleChangeCoachEngine}
+              onChangeCoachMode={handleChangeCoachMode}
+              onPeek={handlePeek}
+              onSaveAndReview={handleSaveAndReview}
+            />
+          )}
+        </div>
+      )}
+
+      {view === 'review' && (
+        <ReviewWorkspace engines={engines} initialReplayId={reviewReplayId} />
+      )}
+
+      {showModels && (
+        <ModelManagerModal
+          engines={engines}
+          onClose={() => setShowModels(false)}
+          onRefreshEngines={loadEngines}
+        />
+      )}
+    </div>
+  );
+}

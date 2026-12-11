@@ -1,0 +1,1050 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Eye, Trophy } from 'lucide-react';
+import { TILE_ZH, WIND_ZH } from '../api';
+import type {
+  CoachAdvice,
+  DiscardHint,
+  DiscardItem,
+  LegalActionItem,
+  MeldItem,
+  RoundSummary,
+  SeatView,
+  TableState,
+  TenhouToggles,
+  TileItem,
+  WaitTile,
+} from '../types';
+import { TileSvg } from './TileSvg';
+import { WinResultModal } from './WinResultModal';
+
+interface MahjongTableProps {
+  kyokuLabel: string;
+  honba: number;
+  riichiSticks: number;
+  remainingTiles: number;
+  doraIndicators: string[];
+  currentTurn: number;
+  perspectiveSeat: number;
+  players: SeatView[];
+  modeLabel?: string;
+  status?: 'playing' | 'round_end' | 'game_end' | 'replay';
+  legalActions?: LegalActionItem[];
+  discardHints?: Record<string, DiscardHint>;
+  shanten?: number;
+  isTenpai?: boolean;
+  waits?: WaitTile[];
+  lastBanner?: { id?: number; seat: number; text: string; kind: string; step_id: number } | null;
+  roundSummary?: RoundSummary | null;
+  gameSummary?: TableState['game_summary'];
+  coachAdvice?: CoachAdvice | null;
+  tenhouToggles?: TenhouToggles;
+  revealAllHands?: boolean;
+  /** When false (Pure Play mode), hides shanten/waits/hover ukeire/AI tile badges for an authentic Tenhou look */
+  showHelpers?: boolean;
+  /** When true, prompts you to report han/fu/points when YOU win */
+  scoreQuizEnabled?: boolean;
+  caption?: string;
+  onAction?: (actionIndex: number) => void;
+  onNextRound?: () => void;
+  onToggle?: (key: keyof TenhouToggles, value: boolean) => void;
+  onNewGame?: () => void;
+  onOpenReview?: (replayId: string) => void;
+}
+
+const CANVAS_W = 1040;
+const CANVAS_H = 760;
+
+const RiichiStick: React.FC<{ vertical?: boolean }> = ({ vertical = false }) => (
+  <div
+    className={`bg-stone-100 rounded-full shadow-md flex items-center justify-center border border-stone-400/80 ${
+      vertical ? 'w-[7px] h-[78px]' : 'h-[7px] w-[78px]'
+    }`}
+  >
+    <div className="w-[5px] h-[5px] rounded-full bg-red-600" />
+  </div>
+);
+
+/** Classic Tenhou 6-tiles-per-row river, width = 6*38 + 5*2 = 238px (flush with 238px center compass) */
+const RiverGrid: React.FC<{
+  discards: DiscardItem[];
+  isLastActiveSeat: boolean;
+}> = ({ discards, isLastActiveSeat }) => {
+  const rows: DiscardItem[][] = [
+    discards.slice(0, 6),
+    discards.slice(6, 12),
+    discards.slice(12),
+  ];
+
+  return (
+    <div className="flex flex-col gap-[3px] w-[238px] h-[156px]">
+      {rows.map((row, rIdx) => (
+        <div key={rIdx} className="flex items-end gap-[2px] h-[50px]">
+          {row.map((d, cIdx) => {
+            const globalIdx = rIdx === 0 ? cIdx : rIdx === 1 ? 6 + cIdx : 12 + cIdx;
+            const isNewest = isLastActiveSeat && globalIdx === discards.length - 1;
+            return (
+              <div
+                key={globalIdx}
+                className={`relative shrink-0 ${d.called ? 'opacity-40' : ''} ${isNewest ? 'river-tile-new' : ''}`}
+                title={`${TILE_ZH[d.pai] || d.pai}${d.tsumogiri ? '（摸切）' : '（手切）'}${d.is_riichi ? ' · 立直' : ''}`}
+              >
+                <TileSvg
+                  pai={d.pai}
+                  size="river"
+                  rotated={d.is_riichi}
+                  dimmed={d.tsumogiri}
+                  highlight={isNewest ? 'last' : 'none'}
+                />
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const MeldStrip: React.FC<{ melds: MeldItem[]; tileSize?: 'sm' | 'river' }> = ({ melds, tileSize = 'sm' }) => {
+  if (!melds.length) return null;
+  return (
+    <div className="flex items-end gap-2">
+      {melds.map((m, idx) => (
+        <div key={idx} className="flex items-end gap-[1px]">
+          {m.tiles.map((pai, tIdx) => {
+            const isHiddenAnkan = m.type === 'ankan' && (tIdx === 0 || tIdx === 3);
+            const isSideways = m.opened && m.called_tile !== null && tIdx === 0 && m.type !== 'ankan';
+            return (
+              <TileSvg
+                key={tIdx}
+                pai={isHiddenAnkan ? 'back' : pai}
+                size={tileSize}
+                rotated={isSideways}
+              />
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+/** Tenhou-style standing hidden tile back for left/right opponents */
+const SideStandingTile: React.FC = () => (
+  <div
+    className="w-[30px] h-[22px] rounded-[3px] shrink-0"
+    style={{
+      background: 'linear-gradient(90deg, #f3efe4 0%, #f3efe4 26%, #d99526 28%, #c78119 100%)',
+      border: '1px solid #7d4e0b',
+      boxShadow: '0 2px 3px rgba(0,0,0,0.45)',
+    }}
+  />
+);
+
+/** Tenhou-style standing hidden tile back for top opponent */
+const TopStandingTile: React.FC = () => (
+  <div
+    className="w-[34px] h-[46px] rounded-[4px] shrink-0"
+    style={{
+      background: 'linear-gradient(180deg, #df9c2c 0%, #c68118 74%, #efe9da 76%, #ddd5c2 100%)',
+      border: '1px solid #7d4e0b',
+      boxShadow: '0 2px 4px rgba(0,0,0,0.45)',
+    }}
+  />
+);
+
+export const MahjongTable: React.FC<MahjongTableProps> = ({
+  kyokuLabel,
+  honba,
+  riichiSticks,
+  remainingTiles,
+  doraIndicators,
+  currentTurn,
+  perspectiveSeat,
+  players,
+  modeLabel,
+  status = 'playing',
+  legalActions = [],
+  discardHints = {},
+  shanten = 0,
+  isTenpai = false,
+  waits = [],
+  lastBanner,
+  roundSummary,
+  gameSummary,
+  coachAdvice,
+  tenhouToggles,
+  revealAllHands = false,
+  showHelpers = false,
+  scoreQuizEnabled = true,
+  caption,
+  onAction,
+  onNextRound,
+  onToggle,
+  onNewGame,
+  onOpenReview,
+}) => {
+  const [showDiff, setShowDiff] = useState(false);
+  const [hoveredTile, setHoveredTile] = useState<string | null>(null);
+  const [subMenuType, setSubMenuType] = useState<'chi' | 'kan' | null>(null);
+  const [activeSplash, setActiveSplash] = useState<{
+    key: number;
+    seat: number;
+    text: string;
+    kind: string;
+  } | null>(null);
+  const lastSplashKeyRef = useRef<number>(-1);
+
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState(1);
+
+  useEffect(() => {
+    const el = outerRef.current;
+    if (!el) return;
+    const update = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        const s = Math.min((w - 8) / CANVAS_W, (h - 8) / CANVAS_H, 1.32);
+        setScale(Math.max(0.42, s));
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Show big Tenhou-style call/riichi splash for a full 1.15s per unique banner id (never wiped by next discard!)
+  useEffect(() => {
+    if (!lastBanner) return;
+    const bKey = lastBanner.id ?? lastBanner.step_id;
+    if (bKey === lastSplashKeyRef.current) return;
+    lastSplashKeyRef.current = bKey;
+    setActiveSplash({ key: bKey, seat: lastBanner.seat, text: lastBanner.text, kind: lastBanner.kind });
+    const timer = setTimeout(() => {
+      setActiveSplash((cur) => (cur && cur.key === bKey ? null : cur));
+    }, 1150);
+    return () => clearTimeout(timer);
+  }, [lastBanner?.id, lastBanner?.step_id, lastBanner?.text]);
+
+  const pBottom = players[perspectiveSeat];
+  const pRight = players[(perspectiveSeat + 1) % 4];
+  const pTop = players[(perspectiveSeat + 2) % 4];
+  const pLeft = players[(perspectiveSeat + 3) % 4];
+  const myScore = pBottom?.score ?? 25000;
+
+  // Fix #2: Strictly match discardable tiles by exact tile_id (`tid`), NEVER by `pai` string!
+  // Prevents clicking an identical tile in hand when only `drawn_tile` is legal (e.g., after Riichi).
+  const discardActionByTid = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const a of legalActions) {
+      if (a.type === 'dahai' && a.tile_id !== null) map.set(a.tile_id, a.index);
+    }
+    return map;
+  }, [legalActions]);
+
+  const canDiscard = discardActionByTid.size > 0;
+
+  const callGroups = useMemo(() => {
+    return {
+      win: legalActions.filter((a) => a.type === 'hora' || a.type === 'tsumo' || a.type === 'ron'),
+      riichi: legalActions.filter((a) => a.type === 'reach'),
+      pon: legalActions.filter((a) => a.type === 'pon'),
+      chi: legalActions.filter((a) => a.type === 'chi'),
+      kan: legalActions.filter((a) => a.type === 'ankan' || a.type === 'kakan' || a.type === 'daiminkan'),
+      kyushu: legalActions.filter((a) => a.type === 'ryukyoku'),
+      pass: legalActions.filter((a) => a.type === 'none'),
+    };
+  }, [legalActions]);
+
+  const hasCallButtons =
+    callGroups.win.length > 0 ||
+    callGroups.riichi.length > 0 ||
+    callGroups.pon.length > 0 ||
+    callGroups.chi.length > 0 ||
+    callGroups.kan.length > 0 ||
+    callGroups.kyushu.length > 0 ||
+    callGroups.pass.length > 0;
+
+  // Only show AI tile recommendation ring when coachAdvice is passed AND helpers/coach active
+  const coachBestPai = useMemo(() => {
+    if (!coachAdvice || !coachAdvice.candidates.length) return null;
+    const best = coachAdvice.candidates[0];
+    if (best.mjai?.type === 'dahai' && typeof best.mjai.pai === 'string') return best.mjai.pai;
+    return null;
+  }, [coachAdvice]);
+
+  const coachBestActionType = useMemo(() => {
+    if (!coachAdvice || !coachAdvice.candidates.length) return null;
+    const t = coachAdvice.candidates[0].mjai?.type;
+    return typeof t === 'string' ? t : null;
+  }, [coachAdvice]);
+
+  const formatScore = (score: number, isSelf: boolean) => {
+    if (!showDiff || isSelf) return score.toString();
+    const diff = score - myScore;
+    return diff >= 0 ? `+${diff}` : `${diff}`;
+  };
+
+  const handleTileClick = (tile: TileItem) => {
+    if (!onAction || status !== 'playing') return;
+    const idx = discardActionByTid.get(tile.tid);
+    if (idx !== undefined) {
+      setSubMenuType(null);
+      setHoveredTile(null);
+      onAction(idx);
+    }
+  };
+
+  const hoveredHint = showHelpers && hoveredTile ? discardHints[hoveredTile] : undefined;
+
+  // Slight compact sizing for bottom hand only when player has 3-4 open melds so all tiles fit cleanly
+  const bottomHandSize: 'hand' | 'lg' = (pBottom?.melds.length || 0) >= 3 ? 'lg' : 'hand';
+
+  return (
+    <div
+      ref={outerRef}
+      className="relative w-full h-full tenhou-felt overflow-hidden select-none flex items-center justify-center"
+    >
+      {/* Canonical 1040x760 Tenhou Table — tight authentic proportions, scales cleanly to fill viewport */}
+      <div
+        className="relative shrink-0"
+        style={{
+          width: CANVAS_W,
+          height: CANVAS_H,
+          transform: `scale(${scale})`,
+          transformOrigin: 'center center',
+        }}
+      >
+        {/* === TOP-LEFT CLASSIC TENHOU INFO PLAQUE (Dora + Sticks + Optional Helper) === */}
+        <div className="absolute top-[10px] left-[12px] z-20 flex flex-col gap-1.5">
+          <div className="bg-[#081c17]/90 border border-[#245c4e]/75 rounded-lg px-2.5 py-2 shadow-lg">
+            <div className="flex items-center justify-between text-[11px] text-emerald-200/80 mb-1.5">
+              <span className="font-semibold tracking-wide">宝牌指示</span>
+              {modeLabel && <span className="text-stone-400">{modeLabel}</span>}
+            </div>
+            <div className="flex items-center gap-[3px]">
+              {[0, 1, 2, 3, 4].map((slot) => (
+                <TileSvg key={slot} pai={doraIndicators[slot] || 'back'} size="sm" />
+              ))}
+            </div>
+            <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-white/10 text-[11px] text-stone-300 font-mono">
+              <span className="inline-flex items-center gap-1" title="立直供托棒（1000点）">
+                <span className="w-2.5 h-2.5 rounded-full bg-red-500 border border-white/60 inline-block" />
+                供托 ×{riichiSticks}
+              </span>
+              <span className="inline-flex items-center gap-1" title="本场棒（300点）">
+                <span className="w-2.5 h-2.5 rounded-full bg-stone-200 inline-block" />
+                本场 ×{honba}
+              </span>
+            </div>
+          </div>
+
+          {/* Shanten & Waits ONLY shown when showHelpers is true (hidden in Pure Play!) */}
+          {showHelpers && status === 'playing' && (
+            <div className="bg-[#081c17]/85 border border-emerald-500/35 rounded-lg px-2.5 py-1.5 text-xs flex flex-wrap items-center gap-1.5 max-w-[208px]">
+              <span
+                className={`font-bold ${
+                  isTenpai ? 'text-amber-300' : shanten <= 1 ? 'text-emerald-300' : 'text-stone-200'
+                }`}
+              >
+                {isTenpai ? '听牌' : `${shanten}向听`}
+              </span>
+              {waits.length > 0 && isTenpai && (
+                <div className="flex flex-wrap items-center gap-1 border-l border-white/15 pl-1.5">
+                  {waits.slice(0, 4).map((w) => (
+                    <span key={w.tile} className="inline-flex items-center gap-0.5 bg-white/10 rounded px-1 py-0.5">
+                      <TileSvg pai={w.tile} size="xs" />
+                      <span className="text-[10px] text-amber-200 font-mono">{w.remaining}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {caption && (
+            <div className="bg-[#081c17]/90 border border-emerald-400/35 rounded-lg px-2.5 py-1.5 text-xs text-emerald-100 max-w-[208px]">
+              {caption}
+            </div>
+          )}
+        </div>
+
+        {/* === TOP OPPONENT (对家) === */}
+        {pTop && (
+          <div className="absolute top-[6px] left-1/2 -translate-x-1/2 z-10 flex items-center gap-3">
+            <div className="flex items-center gap-[2px]">
+              {pTop.drawn_tile && (
+                <div className="mr-2">
+                  {revealAllHands || pTop.hand.length > 0 ? (
+                    <TileSvg pai={pTop.drawn_tile.pai} size="sm" />
+                  ) : (
+                    <TopStandingTile />
+                  )}
+                </div>
+              )}
+              {revealAllHands || pTop.hand.length > 0
+                ? pTop.hand.map((t, i) => <TileSvg key={i} pai={t.pai} size="sm" />)
+                : Array.from({ length: Math.max(0, pTop.hand_count - (pTop.drawn_tile ? 1 : 0)) }).map((_, i) => (
+                    <TopStandingTile key={i} />
+                  ))}
+            </div>
+            {pTop.melds.length > 0 && <MeldStrip melds={pTop.melds} tileSize="sm" />}
+          </div>
+        )}
+        {/* Top opponent quiet Tenhou nameplate (top-right of top hand) */}
+        {pTop && (
+          <div className="absolute top-[14px] right-[16px] z-10 flex items-center gap-1.5 bg-[#081c17]/80 border border-white/10 rounded px-2.5 py-1 text-xs text-stone-200">
+            <span className={pTop.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
+              {WIND_ZH[pTop.wind]}
+            </span>
+            <span className="font-medium max-w-[140px] truncate">{pTop.name}</span>
+            {pTop.is_riichi && (
+              <span className="text-[10px] px-1 bg-amber-500/25 text-amber-300 border border-amber-400/40 rounded">
+                立直
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* === LEFT OPPONENT (上家) — hugging left river tightly like Tenhou === */}
+        {pLeft && (
+          <div className="absolute left-[142px] top-[330px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
+            <div className="flex flex-col gap-[2px]">
+              {revealAllHands || pLeft.hand.length > 0 ? (
+                <>
+                  {pLeft.hand.map((t, i) => (
+                    <TileSvg key={i} pai={t.pai} size="sm" rotated />
+                  ))}
+                  {pLeft.drawn_tile && (
+                    <div className="mt-1.5">
+                      <TileSvg pai={pLeft.drawn_tile.pai} size="sm" rotated />
+                    </div>
+                  )}
+                </>
+              ) : (
+                Array.from({ length: pLeft.hand_count }).map((_, i) => <SideStandingTile key={i} />)
+              )}
+            </div>
+          </div>
+        )}
+        {pLeft && (
+          <div className="absolute left-[12px] top-[230px] z-10 flex flex-col items-start gap-2">
+            <div className="flex items-center gap-1.5 bg-[#081c17]/80 border border-white/10 rounded px-2 py-1 text-xs text-stone-200">
+              <span className={pLeft.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
+                {WIND_ZH[pLeft.wind]}
+              </span>
+              <span className="font-medium max-w-[100px] truncate">{pLeft.name}</span>
+              {pLeft.is_riichi && (
+                <span className="text-[10px] px-1 bg-amber-500/25 text-amber-300 border border-amber-400/40 rounded">
+                  立直
+                </span>
+              )}
+            </div>
+            {pLeft.melds.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                {pLeft.melds.map((m, i) => (
+                  <MeldStrip key={i} melds={[m]} tileSize="sm" />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* === RIGHT OPPONENT (下家) — hugging right river tightly like Tenhou === */}
+        {pRight && (
+          <div className="absolute right-[142px] top-[330px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
+            <div className="flex flex-col gap-[2px]">
+              {revealAllHands || pRight.hand.length > 0 ? (
+                <>
+                  {pRight.drawn_tile && (
+                    <div className="mb-1.5">
+                      <TileSvg pai={pRight.drawn_tile.pai} size="sm" rotated />
+                    </div>
+                  )}
+                  {pRight.hand.map((t, i) => (
+                    <TileSvg key={i} pai={t.pai} size="sm" rotated />
+                  ))}
+                </>
+              ) : (
+                Array.from({ length: pRight.hand_count }).map((_, i) => <SideStandingTile key={i} />)
+              )}
+            </div>
+          </div>
+        )}
+        {pRight && (
+          <div className="absolute right-[12px] top-[230px] z-10 flex flex-col items-end gap-2">
+            <div className="flex items-center gap-1.5 bg-[#081c17]/80 border border-white/10 rounded px-2 py-1 text-xs text-stone-200">
+              <span className={pRight.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
+                {WIND_ZH[pRight.wind]}
+              </span>
+              <span className="font-medium max-w-[100px] truncate">{pRight.name}</span>
+              {pRight.is_riichi && (
+                <span className="text-[10px] px-1 bg-amber-500/25 text-amber-300 border border-amber-400/40 rounded">
+                  立直
+                </span>
+              )}
+            </div>
+            {pRight.melds.length > 0 && (
+              <div className="flex flex-col items-end gap-1.5">
+                {pRight.melds.map((m, i) => (
+                  <MeldStrip key={i} melds={[m]} tileSize="sm" />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* === CENTER COMPASS + 4 FLUSH TENHOU RIVERS (centered at x=520, y=332) === */}
+        {/* Top River (对家牌河, rotated 180°, sits directly above center square y=58..214) */}
+        <div className="absolute left-1/2 -translate-x-1/2 top-[56px] flex flex-col items-center">
+          <div style={{ transform: 'rotate(180deg)' }}>
+            <RiverGrid discards={pTop?.discards || []} isLastActiveSeat={currentTurn === pTop?.seat} />
+          </div>
+          <div className="h-[10px] flex items-center justify-center">
+            {pTop?.is_riichi && <RiichiStick />}
+          </div>
+        </div>
+
+        {/* Bottom River (自家牌河, sits directly below center square y=452..610) */}
+        <div className="absolute left-1/2 -translate-x-1/2 top-[446px] flex flex-col items-center">
+          <div className="h-[10px] flex items-center justify-center">
+            {pBottom?.is_riichi && <RiichiStick />}
+          </div>
+          <RiverGrid discards={pBottom?.discards || []} isLastActiveSeat={currentTurn === pBottom?.seat} />
+        </div>
+
+        {/* Left River (上家牌河, rotated 90°, right edge hugs center square x=401) */}
+        <div
+          className="absolute top-[332px] -translate-y-1/2 flex items-center"
+          style={{ left: 235 }}
+        >
+          <div className="w-[156px] h-[238px] flex items-center justify-center">
+            <div style={{ transform: 'rotate(90deg)' }}>
+              <RiverGrid discards={pLeft?.discards || []} isLastActiveSeat={currentTurn === pLeft?.seat} />
+            </div>
+          </div>
+          <div className="w-[10px] flex items-center justify-center">
+            {pLeft?.is_riichi && <RiichiStick vertical />}
+          </div>
+        </div>
+
+        {/* Right River (下家牌河, rotated -90°, left edge hugs center square x=639) */}
+        <div
+          className="absolute top-[332px] -translate-y-1/2 flex items-center"
+          style={{ left: 639 }}
+        >
+          <div className="w-[10px] flex items-center justify-center">
+            {pRight?.is_riichi && <RiichiStick vertical />}
+          </div>
+          <div className="w-[156px] h-[238px] flex items-center justify-center">
+            <div style={{ transform: 'rotate(-90deg)' }}>
+              <RiverGrid discards={pRight?.discards || []} isLastActiveSeat={currentTurn === pRight?.seat} />
+            </div>
+          </div>
+        </div>
+
+        {/* Classic Tenhou Center Square Compass (238x238, exact width match to 6-tile river!) */}
+        <button
+          type="button"
+          onClick={() => setShowDiff((v) => !v)}
+          title="点击切换点数 / 点差显示"
+          className="absolute left-1/2 top-[332px] -translate-x-1/2 -translate-y-1/2 z-10 w-[238px] h-[238px] rounded-[10px] bg-[#071814] border-2 border-[#235c4e] shadow-[0_8px_30px_rgba(0,0,0,0.55)] flex flex-col items-center justify-between p-2.5 hover:border-emerald-400/70 transition-colors cursor-pointer"
+        >
+          {/* Top seat (对家) */}
+          <div
+            className={`w-full flex items-center justify-center gap-2 py-1 rounded transition-colors ${
+              currentTurn === pTop?.seat
+                ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/60'
+                : 'text-stone-300'
+            }`}
+          >
+            <span
+              className={`w-5 h-5 rounded text-xs font-extrabold flex items-center justify-center ${
+                pTop?.is_oya ? 'bg-red-700 text-white' : 'bg-emerald-900/90 text-emerald-300'
+              }`}
+            >
+              {WIND_ZH[pTop?.wind || 'W']}
+            </span>
+            <span className="font-mono text-base font-bold tabular-nums tracking-tight">
+              {formatScore(pTop?.score ?? 25000, false)}
+            </span>
+          </div>
+
+          {/* Middle row: Left | Center Round & Remaining | Right */}
+          <div className="w-full flex items-center justify-between gap-1">
+            <div
+              className={`flex flex-col items-center px-1.5 py-1.5 rounded min-w-[54px] ${
+                currentTurn === pLeft?.seat
+                  ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/60'
+                  : 'text-stone-300'
+              }`}
+            >
+              <span
+                className={`w-5 h-5 rounded text-xs font-extrabold flex items-center justify-center mb-0.5 ${
+                  pLeft?.is_oya ? 'bg-red-700 text-white' : 'bg-emerald-900/90 text-emerald-300'
+                }`}
+              >
+                {WIND_ZH[pLeft?.wind || 'N']}
+              </span>
+              <span className="font-mono text-xs font-bold tabular-nums">
+                {formatScore(pLeft?.score ?? 25000, false)}
+              </span>
+            </div>
+
+            <div className="flex flex-col items-center justify-center text-center">
+              <div className="text-[22px] font-black text-amber-100 tracking-wider leading-none">
+                {kyokuLabel}
+              </div>
+              <div className="text-xs text-emerald-300 font-mono font-semibold mt-1.5">
+                余 {remainingTiles} 张
+              </div>
+              {showDiff && (
+                <div className="text-[10px] text-amber-300 bg-amber-500/15 border border-amber-400/30 rounded px-1.5 mt-1">
+                  点差
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`flex flex-col items-center px-1.5 py-1.5 rounded min-w-[54px] ${
+                currentTurn === pRight?.seat
+                  ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/60'
+                  : 'text-stone-300'
+              }`}
+            >
+              <span
+                className={`w-5 h-5 rounded text-xs font-extrabold flex items-center justify-center mb-0.5 ${
+                  pRight?.is_oya ? 'bg-red-700 text-white' : 'bg-emerald-900/90 text-emerald-300'
+                }`}
+              >
+                {WIND_ZH[pRight?.wind || 'S']}
+              </span>
+              <span className="font-mono text-xs font-bold tabular-nums">
+                {formatScore(pRight?.score ?? 25000, false)}
+              </span>
+            </div>
+          </div>
+
+          {/* Bottom seat (自家) */}
+          <div
+            className={`w-full flex items-center justify-center gap-2 py-1 rounded transition-colors ${
+              currentTurn === pBottom?.seat
+                ? 'bg-amber-400/25 text-amber-100 ring-1 ring-amber-400/70'
+                : 'text-stone-100'
+            }`}
+          >
+            <span
+              className={`w-5 h-5 rounded text-xs font-extrabold flex items-center justify-center ${
+                pBottom?.is_oya ? 'bg-red-700 text-white' : 'bg-emerald-800 text-emerald-200'
+              }`}
+            >
+              {WIND_ZH[pBottom?.wind || 'E']}
+            </span>
+            <span className="font-mono text-base font-extrabold tabular-nums tracking-tight">
+              {formatScore(pBottom?.score ?? 25000, true)}
+            </span>
+          </div>
+        </button>
+
+        {/* === DRAMATIC TENHOU-STYLE CALL / RIICHI / WIN SPLASH (near calling player's seat!) === */}
+        {activeSplash && status === 'playing' && (() => {
+          const rel = (activeSplash.seat - perspectiveSeat + 4) % 4;
+          // 0 = bottom (you), 1 = right (下家), 2 = top (对家), 3 = left (上家)
+          const posClass =
+            rel === 0
+              ? 'bottom-[155px] left-1/2 -translate-x-1/2'
+              : rel === 1
+                ? 'right-[195px] top-[332px] -translate-y-1/2'
+                : rel === 2
+                  ? 'top-[95px] left-1/2 -translate-x-1/2'
+                  : 'left-[195px] top-[332px] -translate-y-1/2';
+
+          const isRiichi = activeSplash.kind === 'riichi';
+          const isHora = activeSplash.kind === 'hora';
+          const isKan = activeSplash.kind === 'ankan' || activeSplash.kind === 'kakan' || activeSplash.kind === 'daiminkan';
+
+          const styleCls = isHora
+            ? 'from-red-600 via-red-500 to-amber-500 text-amber-50 border-amber-200 shadow-[0_0_40px_rgba(239,68,68,0.85)]'
+            : isRiichi
+              ? 'from-amber-600 via-orange-500 to-red-600 text-white border-amber-200 shadow-[0_0_36px_rgba(245,158,11,0.85)]'
+              : isKan
+                ? 'from-sky-600 via-blue-600 to-cyan-500 text-white border-sky-200 shadow-[0_0_30px_rgba(14,165,233,0.75)]'
+                : 'from-emerald-600 via-teal-600 to-emerald-500 text-white border-emerald-200 shadow-[0_0_30px_rgba(16,185,129,0.75)]';
+
+          return (
+            <div key={activeSplash.key} className={`pointer-events-none absolute ${posClass} z-40`}>
+              <div
+                className={`tenhou-call-splash bg-gradient-to-br ${styleCls} border-2 rounded-2xl px-7 py-2.5 flex items-center gap-3 whitespace-nowrap`}
+              >
+                <span className="text-4xl font-black tracking-[0.18em] drop-shadow-[0_3px_4px_rgba(0,0,0,0.65)]">
+                  {activeSplash.text}！
+                </span>
+                <span className="text-xs font-bold bg-black/35 px-2 py-0.5 rounded-full text-white/95">
+                  {players[activeSplash.seat]?.name}
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* === HOVER TOOLTIP (ONLY when showHelpers=true!) === */}
+        {showHelpers && hoveredTile && hoveredHint && status === 'playing' && (
+          <div className="absolute bottom-[106px] left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+            <div className="flex items-center gap-2 bg-[#071411]/95 border border-emerald-400/50 rounded-lg px-3 py-1.5 text-xs shadow-2xl whitespace-nowrap">
+              <span className="text-stone-300">
+                切 <strong className="text-white">{TILE_ZH[hoveredTile] || hoveredTile}</strong> →
+              </span>
+              <span className={hoveredHint.is_tenpai ? 'text-amber-300 font-bold' : 'text-emerald-300 font-semibold'}>
+                {hoveredHint.is_tenpai ? '听牌！' : `${hoveredHint.shanten}向听`}
+              </span>
+              <span className="text-stone-400">
+                {hoveredHint.is_tenpai ? '待牌' : '进张'} {hoveredHint.ukeire_total} 枚
+              </span>
+              {hoveredHint.waits.length > 0 && (
+                <div className="flex items-center gap-1 ml-1">
+                  {hoveredHint.waits.slice(0, 7).map((w) => (
+                    <span key={w.tile} className="inline-flex items-center gap-0.5 bg-white/10 px-1 rounded">
+                      <TileSvg pai={w.tile} size="xs" />
+                      <span className="text-[10px] font-mono text-amber-200">{w.remaining}</span>
+                    </span>
+                  ))}
+                  {hoveredHint.waits.length > 7 && <span className="text-stone-400">…</span>}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* === CALL / RIICHI / WIN ACTION BAR (Classic Tenhou right above hand) === */}
+        {status === 'playing' && hasCallButtons && onAction && (
+          <div className="absolute bottom-[104px] right-[18px] z-30 flex flex-col items-end gap-1.5">
+            {subMenuType === 'chi' && callGroups.chi.length > 1 && (
+              <div className="flex items-center gap-2 bg-[#071612]/95 border border-emerald-400/60 rounded-lg px-3 py-1.5 shadow-2xl">
+                <span className="text-xs text-stone-300">选择吃牌：</span>
+                {callGroups.chi.map((a) => (
+                  <button
+                    key={a.index}
+                    type="button"
+                    onClick={() => {
+                      setSubMenuType(null);
+                      onAction(a.index);
+                    }}
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-emerald-700/70 hover:bg-emerald-600 border border-emerald-300/60 cursor-pointer"
+                  >
+                    {a.consume_tiles.map((t, i) => (
+                      <TileSvg key={i} pai={t} size="xs" />
+                    ))}
+                  </button>
+                ))}
+              </div>
+            )}
+            {subMenuType === 'kan' && callGroups.kan.length > 1 && (
+              <div className="flex items-center gap-2 bg-[#071612]/95 border border-sky-400/60 rounded-lg px-3 py-1.5 shadow-2xl">
+                <span className="text-xs text-stone-300">选择杠牌：</span>
+                {callGroups.kan.map((a) => (
+                  <button
+                    key={a.index}
+                    type="button"
+                    onClick={() => {
+                      setSubMenuType(null);
+                      onAction(a.index);
+                    }}
+                    className="px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-600 text-xs text-white cursor-pointer"
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
+              {callGroups.win.map((a) => (
+                <button
+                  key={a.index}
+                  type="button"
+                  onClick={() => onAction(a.index)}
+                  className="px-6 py-2 rounded-lg font-extrabold text-base bg-gradient-to-b from-red-500 to-red-700 hover:from-red-400 hover:to-red-600 text-white shadow-xl border border-red-200/70 cursor-pointer"
+                >
+                  {a.label}
+                </button>
+              ))}
+              {callGroups.riichi.map((a) => (
+                <button
+                  key={a.index}
+                  type="button"
+                  onClick={() => onAction(a.index)}
+                  className={`px-6 py-2 rounded-lg font-extrabold text-base bg-gradient-to-b from-amber-500 to-amber-700 hover:from-amber-400 hover:to-amber-600 text-white shadow-xl border cursor-pointer ${
+                    coachBestActionType === 'reach' ? 'border-emerald-300 ring-2 ring-emerald-400' : 'border-amber-200/70'
+                  }`}
+                >
+                  立直
+                </button>
+              ))}
+              {callGroups.pon.length > 0 && (
+                <button
+                  key="pon"
+                  type="button"
+                  onClick={() => onAction(callGroups.pon[0].index)}
+                  className={`px-5 py-2 rounded-lg font-extrabold text-base bg-emerald-600 hover:bg-emerald-500 text-white shadow-xl border cursor-pointer ${
+                    coachBestActionType === 'pon' ? 'border-emerald-200 ring-2 ring-emerald-300' : 'border-emerald-300/60'
+                  }`}
+                >
+                  碰
+                </button>
+              )}
+              {callGroups.chi.length > 0 && (
+                <button
+                  key="chi"
+                  type="button"
+                  onClick={() =>
+                    callGroups.chi.length === 1
+                      ? onAction(callGroups.chi[0].index)
+                      : setSubMenuType((v) => (v === 'chi' ? null : 'chi'))
+                  }
+                  className={`px-5 py-2 rounded-lg font-extrabold text-base bg-teal-600 hover:bg-teal-500 text-white shadow-xl border cursor-pointer ${
+                    coachBestActionType === 'chi' ? 'border-emerald-200 ring-2 ring-emerald-300' : 'border-teal-300/60'
+                  }`}
+                >
+                  吃{callGroups.chi.length > 1 ? `(${callGroups.chi.length})` : ''}
+                </button>
+              )}
+              {callGroups.kan.length > 0 && (
+                <button
+                  key="kan"
+                  type="button"
+                  onClick={() =>
+                    callGroups.kan.length === 1
+                      ? onAction(callGroups.kan[0].index)
+                      : setSubMenuType((v) => (v === 'kan' ? null : 'kan'))
+                  }
+                  className="px-5 py-2 rounded-lg font-extrabold text-base bg-sky-600 hover:bg-sky-500 text-white shadow-xl border border-sky-300/60 cursor-pointer"
+                >
+                  杠
+                </button>
+              )}
+              {callGroups.kyushu.length > 0 && (
+                <button
+                  key="kyushu"
+                  type="button"
+                  onClick={() => onAction(callGroups.kyushu[0].index)}
+                  className="px-4 py-2 rounded-lg font-bold text-sm bg-stone-700 hover:bg-stone-600 text-stone-100 border border-stone-400/60 cursor-pointer"
+                >
+                  九种九牌
+                </button>
+              )}
+              {callGroups.pass.length > 0 && (
+                <button
+                  key="pass"
+                  type="button"
+                  onClick={() => {
+                    setSubMenuType(null);
+                    onAction(callGroups.pass[0].index);
+                  }}
+                  className={`px-5 py-2 rounded-lg font-bold text-base bg-stone-900/90 hover:bg-stone-800 text-stone-100 border cursor-pointer ${
+                    coachBestActionType === 'none' ? 'border-emerald-400 ring-1 ring-emerald-400' : 'border-stone-500/70'
+                  }`}
+                >
+                  过
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* === CLASSIC TENHOU HORIZONTAL TOGGLES + RIICHI STATUS === */}
+        {tenhouToggles && onToggle && status === 'playing' && (
+          <div className="absolute bottom-[106px] left-[16px] z-20 flex items-center gap-2.5">
+            <div className="flex items-center gap-3 bg-[#081c17]/80 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-stone-200 whitespace-nowrap">
+              {(
+                [
+                  ['auto_win', '自动和牌'],
+                  ['no_call', '不鸣牌'],
+                  ['auto_tsumogiri', '自动摸切'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer hover:text-white">
+                  <input
+                    type="checkbox"
+                    checked={tenhouToggles[key]}
+                    onChange={(e) => onToggle(key, e.target.checked)}
+                    className="accent-emerald-500 cursor-pointer"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+            {pBottom?.is_riichi && (
+              <div className="bg-amber-600/30 border border-amber-400/70 text-amber-200 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap">
+                立直中 · 自动摸切
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* === BOTTOM PLAYER HAND (BIG, BOLD, CHUNKY TENHOU HAND!) === */}
+        <div className="absolute bottom-[8px] left-1/2 -translate-x-1/2 z-20 flex items-end justify-center gap-5 max-w-[1016px]">
+          <div className="flex items-end gap-[2px]">
+            {(pBottom?.hand || []).map((tile) => {
+              const clickable =
+                status === 'playing' &&
+                canDiscard &&
+                discardActionByTid.has(tile.tid);
+              const isCoachBest = clickable && coachBestPai === tile.pai;
+              const dimmedUnplayable = status === 'playing' && canDiscard && !clickable;
+              return (
+                <button
+                  key={tile.tid}
+                  type="button"
+                  disabled={!clickable}
+                  onClick={() => handleTileClick(tile)}
+                  onMouseEnter={() => clickable && setHoveredTile(tile.pai)}
+                  onMouseLeave={() => setHoveredTile(null)}
+                  className={`relative p-0 bg-transparent border-0 ${
+                    clickable ? 'tile-hoverable cursor-pointer' : 'cursor-default'
+                  } ${dimmedUnplayable ? 'opacity-45' : ''}`}
+                >
+                  {isCoachBest && (
+                    <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[11px] font-extrabold bg-emerald-400 text-stone-950 px-1.5 py-0.2 rounded-full shadow-md">
+                      荐
+                    </span>
+                  )}
+                  <TileSvg
+                    pai={tile.pai}
+                    size={bottomHandSize}
+                    highlight={isCoachBest ? 'coach' : 'none'}
+                  />
+                </button>
+              );
+            })}
+
+            {/* Drawn tile (摸牌) with authentic Tenhou gap */}
+            {pBottom?.drawn_tile && (
+              <div className="ml-4">
+                {(() => {
+                  const tile = pBottom.drawn_tile;
+                  const clickable =
+                    status === 'playing' &&
+                    canDiscard &&
+                    discardActionByTid.has(tile.tid);
+                  const isCoachBest = clickable && coachBestPai === tile.pai;
+                  return (
+                    <button
+                      type="button"
+                      disabled={!clickable}
+                      onClick={() => handleTileClick(tile)}
+                      onMouseEnter={() => clickable && setHoveredTile(tile.pai)}
+                      onMouseLeave={() => setHoveredTile(null)}
+                      className={`relative p-0 bg-transparent border-0 ${
+                        clickable ? 'tile-hoverable cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
+                      {isCoachBest && (
+                        <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[11px] font-extrabold bg-emerald-400 text-stone-950 px-1.5 py-0.2 rounded-full shadow-md">
+                          荐
+                        </span>
+                      )}
+                      <TileSvg
+                        pai={tile.pai}
+                        size={bottomHandSize}
+                        highlight={isCoachBest ? 'coach' : 'none'}
+                      />
+                    </button>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+
+          {pBottom && pBottom.melds.length > 0 && (
+            <div className="mb-1 shrink-0">
+              <MeldStrip melds={pBottom.melds} tileSize="river" />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* === ROUND RESULT OVERLAY (和牌报番报点 / 结算 / 流局) === */}
+      {status === 'round_end' && roundSummary && (
+        <WinResultModal
+          key={`${roundSummary.kyoku_label}-${roundSummary.deltas.join(',')}`}
+          roundSummary={roundSummary}
+          players={players}
+          perspectiveSeat={perspectiveSeat}
+          scoreQuizEnabled={scoreQuizEnabled}
+          onNextRound={onNextRound}
+        />
+      )}
+
+      {/* === GAME END OVERLAY (终局成绩) === */}
+      {status === 'game_end' && gameSummary && (
+        <div className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-[480px] bg-[#0e1b17] border border-amber-500/50 rounded-2xl shadow-2xl p-6 text-stone-100">
+            <div className="flex items-center gap-2.5 mb-4">
+              <Trophy className="w-6 h-6 text-amber-400" />
+              <h3 className="text-xl font-bold">对局结束 · 终局顺位</h3>
+            </div>
+
+            <div className="space-y-2">
+              {[0, 1, 2, 3]
+                .sort((a, b) => (gameSummary.ranks[a] || 4) - (gameSummary.ranks[b] || 4))
+                .map((seat) => {
+                  const rank = gameSummary.ranks[seat];
+                  const score = gameSummary.scores[seat];
+                  return (
+                    <div
+                      key={seat}
+                      className={`flex items-center justify-between px-4 py-2.5 rounded-xl border ${
+                        rank === 1 ? 'bg-amber-500/15 border-amber-400/50' : 'bg-black/30 border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm ${
+                            rank === 1
+                              ? 'bg-amber-400 text-stone-950'
+                              : rank === 4
+                                ? 'bg-red-900/70 text-red-200'
+                                : 'bg-stone-700 text-stone-200'
+                          }`}
+                        >
+                          {rank}
+                        </span>
+                        <div>
+                          <div className="font-bold text-sm">{gameSummary.names[seat]}</div>
+                          <div className="text-[11px] text-stone-400">{gameSummary.seat_engines[seat]}</div>
+                        </div>
+                      </div>
+                      <div className="font-mono font-bold text-lg">{score}</div>
+                    </div>
+                  );
+                })}
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-3">
+              {onOpenReview && (
+                <button
+                  type="button"
+                  onClick={() => onOpenReview(gameSummary.replay_id)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" />
+                  立即 AI 复盘
+                </button>
+              )}
+              {onNewGame && (
+                <button
+                  type="button"
+                  onClick={onNewGame}
+                  className="px-4 py-2 rounded-lg font-semibold text-sm bg-stone-700 hover:bg-stone-600 text-white cursor-pointer"
+                >
+                  返回大厅
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
