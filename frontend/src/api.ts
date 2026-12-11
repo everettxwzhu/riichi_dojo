@@ -203,6 +203,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  uploadTenhouMjlogFiles: (payload: {
+    tenhou_name: string;
+    xml_files: { filename: string; content: string }[];
+    label?: string;
+  }) =>
+    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/tenhou-mjlog-files', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   syncMajsoulClientJson: (payload: Record<string, unknown>) =>
     jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/majsoul-client-sync', {
       method: 'POST',

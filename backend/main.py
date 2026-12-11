@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +24,7 @@ from backend.external_sync import (
     sync_all_external_accounts,
     sync_existing_account,
     sync_tenhou_logs_for_account,
+    sync_tenhou_xml_files_for_account,
     update_account_meta,
 )
 from backend.game_manager import GameManager, mask_event_for_player
@@ -54,21 +55,26 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="雀道 Riichi Dojo", lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
 @app.middleware("http")
-async def allow_private_network_access(request, call_next):
-    """Allow local browser bookmarklets from HTTPS Majsoul/Tenhou tabs to sync to localhost."""
+async def allow_cors_and_private_network(request, call_next):
+    """Allow local browser bookmarklets from HTTPS Majsoul/Tenhou tabs to sync cleanly to localhost (incl. Chrome PNA)."""
+    origin = request.headers.get("origin") or "*"
+    if request.method == "OPTIONS":
+        req_headers = request.headers.get("access-control-request-headers") or "Content-Type"
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": req_headers,
+                "Access-Control-Allow-Private-Network": "true",
+                "Access-Control-Max-Age": "600",
+                "Vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network",
+            },
+        )
     response = await call_next(request)
-    if request.headers.get("access-control-request-private-network") == "true":
-        response.headers["Access-Control-Allow-Private-Network"] = "true"
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
 
 
@@ -580,6 +586,27 @@ async def import_tenhou_replay(req: ReplayTenhouImportRequest) -> dict[str, Any]
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"导入天凤牌谱失败: {e}")
+
+
+class TenhouXmlUploadRequest(BaseModel):
+    tenhou_name: str
+    xml_files: list[dict[str, str]]  # [{ "filename": "...", "content": "<mjloggm ...>" }]
+    label: str = ""
+
+
+@app.post("/api/stats/accounts/tenhou-mjlog-files")
+async def upload_tenhou_mjlog_files(req: TenhouXmlUploadRequest) -> dict[str, Any]:
+    try:
+        acc = await sync_tenhou_xml_files_for_account(
+            tenhou_name=req.tenhou_name,
+            xml_files=req.xml_files,
+            label=req.label,
+        )
+        return {"account": acc}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/stats/accounts/tenhou-logs")

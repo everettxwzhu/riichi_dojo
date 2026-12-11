@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from backend.rank_goals import MAJSOUL_LEVEL_ID_MAP, majsoul_level_label
 from backend.tenhou_mjlog import (
+    MJLOG_CACHE_DIR,
     analyze_tenhou_log_ids,
     extract_all_tenhou_log_ids,
     extract_tenhou_log_id,
@@ -690,41 +691,114 @@ async def sync_tenhou_logs_for_account(
     return existing
 
 
+async def sync_tenhou_xml_files_for_account(
+    tenhou_name: str,
+    xml_files: list[dict[str, str]],
+    label: str = "",
+) -> dict[str, Any]:
+    """Accept locally uploaded Tenhou `.mjlog` / `.xml` / `.txt` files, cache them, and run full stats analysis."""
+    MJLOG_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    collected_ids: list[str] = []
+    for item in xml_files:
+        fname = str(item.get("filename") or "")
+        content = str(item.get("content") or "")
+        if "<mjloggm" in content:
+            lid = extract_tenhou_log_id(fname) or f"local_{uuid.uuid4().hex[:12]}"
+            (MJLOG_CACHE_DIR / f"{lid}.xml").write_text(content, encoding="utf-8")
+            if lid not in collected_ids:
+                collected_ids.append(lid)
+        else:
+            # Plain text file containing Tenhou replay URLs / log IDs
+            for lid in extract_all_tenhou_log_ids(content):
+                if lid not in collected_ids:
+                    collected_ids.append(lid)
+    if not collected_ids:
+        raise ValueError("未在上传文件中找到有效的天凤 .mjlog XML 或牌谱链接")
+    return await sync_tenhou_logs_for_account(tenhou_name=tenhou_name, raw_logs=collected_ids, label=label)
+
+
 def import_majsoul_client_sync(payload: dict[str, Any]) -> dict[str, Any]:
-    """Ingest official Majsoul web client JSON (`fetchAccountInfo` + `fetchAccountStatisticInfo`) covering ALL rooms including Bronze & Silver."""
-    account_id = int(payload.get("account_id") or payload.get("account", {}).get("account_id") or 0)
-    nickname = str(payload.get("nickname") or payload.get("account", {}).get("nickname") or "").strip()
+    """Ingest official Majsoul web client JSON (`fetchAccountInfo` + `fetchAccountStatisticInfo` + `fetchGameRecordList`) covering ALL rooms including Bronze & Silver."""
+    acct_info = payload.get("account") or {}
+    account_id = int(payload.get("account_id") or acct_info.get("account_id") or 0)
+    nickname = str(payload.get("nickname") or acct_info.get("nickname") or "").strip()
     if not nickname and account_id <= 0:
         raise ValueError("同步数据中缺少雀魂 account_id 或 nickname")
 
-    acct_info = payload.get("account") or {}
     lvl_obj = payload.get("level") or acct_info.get("level") or {}
     lid = int(lvl_obj.get("id", 0) or 0)
     cur_pt = max(0, int(lvl_obj.get("score", 0) or 0))
     level_label = majsoul_level_label(lid) if lid else str(payload.get("level_label") or "雀魂网页同步")
 
-    # Parse `detail_data` (AccountDetailStatisticV2) -> rank_statistic -> total_statistic
     detail = payload.get("detail_data") or payload.get("statistic", {}).get("detail_data") or {}
     rank_stat = detail.get("rank_statistic") or {}
     total_stat = rank_stat.get("total_statistic") or {}
-    all_games = total_stat.get("all_games") or rank_stat.get("total_played_liqi") or {}
-    round_stat = total_stat.get("round_statistic") or {}
 
-    # Try extracting 1/2/3/4 placements from multiple known Majsoul protobuf JSON layouts
+    # === 1. Exact official `liqi.proto` path: AccountDetailStatisticV2 -> all_level_statistic -> game_mode[] ===
+    all_lvl = total_stat.get("all_level_statistic") or {}
+    game_modes = all_lvl.get("game_mode") or []
+    # Also support `level_data_list` if `all_level_statistic` is absent
+    if not game_modes and isinstance(total_stat.get("level_data_list"), list):
+        for entry in total_stat["level_data_list"]:
+            gm_list = (entry.get("statistic") or {}).get("game_mode") or []
+            game_modes.extend(gm_list)
+
     rank_counts = [0, 0, 0, 0]
+    rank_score_sums = [0, 0, 0, 0]
+    rank_score_cnts = [0, 0, 0, 0]
     total_matches = 0
-    if isinstance(all_games, dict) and all_games.get("positions"):
-        pos = all_games["positions"]
-        for i in range(min(4, len(pos))):
-            rank_counts[i] = int(pos[i] or 0)
-        total_matches = sum(rank_counts)
-    elif isinstance(total_stat.get("count"), int) and total_stat.get("count", 0) > 0:
-        total_matches = int(total_stat["count"])
-        pos = total_stat.get("positions") or total_stat.get("rank_counts") or []
-        for i in range(min(4, len(pos))):
-            rank_counts[i] = int(pos[i] or 0)
+    hanchan_matches = 0
+    east_matches = 0
+    fly_count = 0
+    total_kyokus = 0
+    ming_sum = 0
+    liqi_sum = 0
+    dadian_sum = 0.0
+    xun_sum = 0.0
+    round_end_map: dict[int, int] = {}
 
-    # Fallback: sum `statistic_data` array for 4-player ranked (mahjong_category == 1, game_category == 2)
+    for gm in game_modes:
+        if not isinstance(gm, dict):
+            continue
+        m_id = int(gm.get("mode", 0) or 0)
+        # 4-player modes in Majsoul liqi.proto: 1 = 4p East, 2 = 4p South (11/12 = 3p East/South)
+        if m_id not in (1, 2):
+            continue
+        gc = int(gm.get("game_count_sum", 0) or 0)
+        total_matches += gc
+        if m_id == 2:
+            hanchan_matches += gc
+        else:
+            east_matches += gc
+        gpos = gm.get("game_final_position") or []
+        for i in range(min(4, len(gpos))):
+            rank_counts[i] += int(gpos[i] or 0)
+        fly_count += int(gm.get("fly_count", 0) or 0)
+        total_kyokus += int(gm.get("round_count_sum", 0) or 0)
+        ming_sum += int(gm.get("ming_count_sum", 0) or 0)
+        liqi_sum += int(gm.get("liqi_count_sum", 0) or 0)
+        dadian_sum += float(gm.get("dadian_sum", 0) or 0)
+        xun_sum += float(gm.get("xun_count_sum", 0) or 0)
+        for rs in gm.get("rank_score") or []:
+            rk = int(rs.get("rank", 0) or 0)
+            if 1 <= rk <= 4:
+                rank_score_sums[rk - 1] += int(rs.get("score_sum", 0) or 0)
+                rank_score_cnts[rk - 1] += int(rs.get("count", 0) or 0)
+        for re_item in gm.get("round_end") or []:
+            rt = int(re_item.get("type", -1))
+            round_end_map[rt] = round_end_map.get(rt, 0) + int(re_item.get("sum", 0) or 0)
+
+    # Extract hand-level counts from `round_end` (Majsoul official types:
+    # 0=流局不听, 1=流局听牌, 2=自摸, 3=荣和, 4=放铳, 5=被自摸, 6=他家荣和, 7=流局满贯)
+    zimo_cnt = round_end_map.get(2, 0)
+    rong_cnt = round_end_map.get(3, 0)
+    wins_cnt = zimo_cnt + rong_cnt
+    deal_in_cnt = round_end_map.get(4, 0)
+    draw_noten = round_end_map.get(0, 0)
+    draw_tenpai = round_end_map.get(1, 0)
+    draw_total = draw_noten + draw_tenpai
+
+    # === 2. Fallback / supplement from `statistic_data` (AccountStatisticData[] -> AccountMahjongStatistic) ===
     stat_list = payload.get("statistic_data") or payload.get("statistic", {}).get("statistic_data") or []
     if sum(rank_counts) == 0 and isinstance(stat_list, list):
         for item in stat_list:
@@ -732,28 +806,23 @@ def import_majsoul_client_sync(payload: dict[str, Any]) -> dict[str, Any]:
             gcat = int(item.get("game_category", 2) or 2)
             if cat != 1 or gcat != 2:
                 continue
-            gdata = item.get("game_final_position") or item.get("positions") or []
-            if len(gdata) >= 4:
-                for i in range(4):
-                    rank_counts[i] += int(gdata[i] or 0)
             st_inner = item.get("statistic") or {}
-            if sum(rank_counts) == 0 and isinstance(st_inner, dict):
-                # Majsoul statistic_data sometimes stores `count` + `final_position_counts`
-                fpc = st_inner.get("final_position_counts") or []
-                for i in range(min(4, len(fpc))):
-                    rank_counts[i] += int(fpc[i] or 0)
-        total_matches = sum(rank_counts)
+            fpc = st_inner.get("final_position_counts") or item.get("game_final_position") or []
+            for i in range(min(4, len(fpc))):
+                rank_counts[i] += int(fpc[i] or 0)
+        total_matches = max(total_matches, sum(rank_counts))
 
-    # Also accept direct pre-normalized fields if the bookmarklet computed them cleanly
+    # === 3. Also support direct simplified/normalized keys (for unit tests or custom clients) ===
+    all_games = total_stat.get("all_games") or {}
+    round_stat = total_stat.get("round_statistic") or {}
+    if sum(rank_counts) == 0 and isinstance(all_games.get("positions"), list):
+        for i in range(min(4, len(all_games["positions"]))):
+            rank_counts[i] = int(all_games["positions"][i] or 0)
+        total_matches = sum(rank_counts)
     if sum(rank_counts) == 0 and isinstance(payload.get("rank_counts"), list) and len(payload["rank_counts"]) == 4:
         rank_counts = [int(x or 0) for x in payload["rank_counts"]]
         total_matches = sum(rank_counts)
 
-    total_matches = max(total_matches, int(payload.get("total_matches", 0) or 0))
-    rsum = sum(rank_counts)
-    avg_rank = round(sum((i + 1) * c for i, c in enumerate(rank_counts)) / rsum, 3) if rsum > 0 else float(payload.get("avg_rank", 0) or 0)
-
-    # Extract hand-level stats from `round_statistic` or top-level normalized keys
     def _num(obj: dict[str, Any], *keys: str, scale100: bool = False) -> float:
         for k in keys:
             if k in obj and obj[k] is not None:
@@ -763,31 +832,95 @@ def import_majsoul_client_sync(payload: dict[str, Any]) -> dict[str, Any]:
                 return round(v, 2)
         return 0.0
 
-    total_kyokus = int(round_stat.get("total_round_count") or round_stat.get("count") or payload.get("total_kyokus") or 0)
-    win_rate = _num(round_stat, "agari_rate", "win_rate", scale100=True) or _num(payload, "win_rate", scale100=True)
-    deal_in_rate = _num(round_stat, "houjuu_rate", "fangchong_rate", "deal_in_rate", scale100=True) or _num(payload, "deal_in_rate", scale100=True)
-    riichi_rate = _num(round_stat, "riichi_rate", "lizhi_rate", scale100=True) or _num(payload, "riichi_rate", scale100=True)
-    call_rate = _num(round_stat, "fulu_rate", "call_rate", scale100=True) or _num(payload, "call_rate", scale100=True)
-    tsumo_share = _num(round_stat, "zimo_rate", "tsumo_rate", scale100=True) or _num(payload, "tsumo_share", scale100=True)
-    draw_tenpai = _num(round_stat, "liuju_tingpai_rate", "draw_tenpai_rate", scale100=True) or _num(payload, "draw_tenpai_rate", scale100=True)
-    riichi_win = _num(round_stat, "lizhi_hule_rate", "riichi_win_rate", scale100=True) or _num(payload, "riichi_win_rate", scale100=True)
-    avg_win_pts = int(round(_num(round_stat, "avg_agari_score", "he_avg_score", "avg_win_points") or _num(payload, "avg_win_points")))
-    avg_di_pts = int(round(_num(round_stat, "avg_houjuu_score", "fangchong_avg_score", "avg_deal_in_points") or _num(payload, "avg_deal_in_points")))
-    avg_win_turn = _num(round_stat, "avg_agari_turn", "he_avg_xun", "avg_win_turn") or _num(payload, "avg_win_turn")
-    bust_rate = _num(total_stat, "negative_rate", "bust_rate", scale100=True) or _num(payload, "bust_rate", scale100=True)
+    if total_kyokus == 0:
+        total_kyokus = int(round_stat.get("total_round_count") or round_stat.get("count") or payload.get("total_kyokus") or 0)
 
-    # Compute from counts inside round_statistic if rates weren't direct
-    if total_kyokus > 0:
-        if win_rate == 0 and round_stat.get("agari_count"):
-            win_rate = round(float(round_stat["agari_count"]) / total_kyokus * 100.0, 2)
-        if deal_in_rate == 0 and round_stat.get("houjuu_count"):
-            deal_in_rate = round(float(round_stat["houjuu_count"]) / total_kyokus * 100.0, 2)
-        if riichi_rate == 0 and round_stat.get("riichi_count"):
-            riichi_rate = round(float(round_stat["riichi_count"]) / total_kyokus * 100.0, 2)
-        if call_rate == 0 and round_stat.get("fulu_count"):
-            call_rate = round(float(round_stat["fulu_count"]) / total_kyokus * 100.0, 2)
-    elif (win_rate > 0 or deal_in_rate > 0) and total_matches > 0:
-        total_kyokus = total_matches * 9
+    total_matches = max(total_matches, sum(rank_counts), int(payload.get("total_matches", 0) or 0))
+    rsum = sum(rank_counts)
+    avg_rank = round(sum((i + 1) * c for i, c in enumerate(rank_counts)) / rsum, 3) if rsum > 0 else float(payload.get("avg_rank", 0) or 0)
+    rank_avg_scores = [
+        int(round(rank_score_sums[i] / rank_score_cnts[i])) if rank_score_cnts[i] > 0 else 0
+        for i in range(4)
+    ]
+
+    if total_kyokus > 0 and wins_cnt > 0:
+        win_rate = round(wins_cnt / total_kyokus * 100.0, 2)
+        tsumo_share = round(zimo_cnt / wins_cnt * 100.0, 2)
+        deal_in_rate = round(deal_in_cnt / total_kyokus * 100.0, 2)
+        riichi_rate = round(liqi_sum / total_kyokus * 100.0, 2)
+        call_rate = round(ming_sum / total_kyokus * 100.0, 2)
+        avg_win_pts = int(round(dadian_sum / wins_cnt)) if dadian_sum > 0 else 0
+        avg_win_turn = round(xun_sum / wins_cnt, 2) if xun_sum > 0 else 0.0
+        draw_rate = round(draw_total / total_kyokus * 100.0, 2) if draw_total > 0 else 0.0
+        draw_tenpai_rate = round(draw_tenpai / draw_total * 100.0, 2) if draw_total > 0 else 0.0
+        bust_rate = round(fly_count / total_matches * 100.0, 2) if total_matches > 0 else 0.0
+        avg_di_pts = int(round(_num(round_stat, "avg_houjuu_score", "avg_deal_in_points") or _num(payload, "avg_deal_in_points")))
+        riichi_win = _num(round_stat, "lizhi_hule_rate", "riichi_win_rate", scale100=True) or _num(payload, "riichi_win_rate", scale100=True)
+    else:
+        win_rate = _num(round_stat, "agari_rate", "win_rate", scale100=True) or _num(payload, "win_rate", scale100=True)
+        deal_in_rate = _num(round_stat, "houjuu_rate", "fangchong_rate", "deal_in_rate", scale100=True) or _num(payload, "deal_in_rate", scale100=True)
+        riichi_rate = _num(round_stat, "riichi_rate", "lizhi_rate", scale100=True) or _num(payload, "riichi_rate", scale100=True)
+        call_rate = _num(round_stat, "fulu_rate", "call_rate", scale100=True) or _num(payload, "call_rate", scale100=True)
+        tsumo_share = _num(round_stat, "zimo_rate", "tsumo_rate", scale100=True) or _num(payload, "tsumo_share", scale100=True)
+        draw_tenpai_rate = _num(round_stat, "liuju_tingpai_rate", "draw_tenpai_rate", scale100=True) or _num(payload, "draw_tenpai_rate", scale100=True)
+        riichi_win = _num(round_stat, "lizhi_hule_rate", "riichi_win_rate", scale100=True) or _num(payload, "riichi_win_rate", scale100=True)
+        avg_win_pts = int(round(_num(round_stat, "avg_agari_score", "he_avg_score", "avg_win_points") or _num(payload, "avg_win_points")))
+        avg_di_pts = int(round(_num(round_stat, "avg_houjuu_score", "fangchong_avg_score", "avg_deal_in_points") or _num(payload, "avg_deal_in_points")))
+        avg_win_turn = _num(round_stat, "avg_agari_turn", "he_avg_xun", "avg_win_turn") or _num(payload, "avg_win_turn")
+        bust_rate = _num(total_stat, "negative_rate", "bust_rate", scale100=True) or _num(payload, "bust_rate", scale100=True)
+        draw_rate = 0.0
+        if total_kyokus == 0 and (win_rate > 0 or deal_in_rate > 0) and total_matches > 0:
+            total_kyokus = total_matches * 9
+
+    # === 4. Parse optional `record_list` from `fetchGameRecordList` (gives Bronze/Silver recent matches + trend!) ===
+    MS_ROOM_ID_LABELS = {
+        2: "铜之间·东", 3: "铜之间·南",
+        5: "银之间·东", 6: "银之间·南",
+        8: "金之间·东", 9: "金之间·南",
+        11: "玉之间·东", 12: "玉之间·南",
+        15: "王座·东", 16: "王座·南",
+    }
+    parsed_recent: list[dict[str, Any]] = []
+    rec_list = payload.get("record_list") or []
+    if isinstance(rec_list, list):
+        for rec in rec_list[:25]:
+            if not isinstance(rec, dict):
+                continue
+            cfg_meta = (rec.get("config") or {}).get("meta") or {}
+            mode_id = int(cfg_meta.get("mode_id", 0) or 0)
+            accounts_in_game = rec.get("accounts") or []
+            res_players = (rec.get("result") or {}).get("players") or []
+            # Map seat -> account_id
+            my_seat = -1
+            for ap in accounts_in_game:
+                if int(ap.get("account_id", -1)) == account_id:
+                    my_seat = int(ap.get("seat", -1))
+                    break
+            if my_seat < 0 or not res_players:
+                continue
+            # Sort players by part_point_1 (final raw score) descending
+            ordered = sorted(res_players, key=lambda x: int(x.get("part_point_1", 0)), reverse=True)
+            my_rank = 0
+            my_score = 25000
+            for idx, rp in enumerate(ordered):
+                if int(rp.get("seat", -1)) == my_seat:
+                    my_rank = idx + 1
+                    my_score = int(rp.get("part_point_1", 25000))
+                    break
+            if my_rank == 0:
+                continue
+            ts = int(rec.get("end_time", rec.get("start_time", 0)) or 0)
+            parsed_recent.append({
+                "source": "majsoul",
+                "account_label": nickname or f"UID-{account_id}",
+                "match_id": str(rec.get("uuid", f"ms_{ts}")),
+                "timestamp": ts,
+                "created_at": datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts > 0 else "",
+                "mode": "4p-red-east" if mode_id in (2, 5, 8, 11, 15) else "4p-red-half",
+                "room_label": MS_ROOM_ID_LABELS.get(mode_id, "雀魂段位场"),
+                "rank": my_rank,
+                "score": my_score,
+            })
 
     accounts = load_saved_accounts()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -813,17 +946,19 @@ def import_majsoul_client_sync(payload: dict[str, Any]) -> dict[str, Any]:
     existing["last_synced_at"] = now_str
     existing["stats"] = {
         "total_matches": total_matches,
+        "hanchan_matches": hanchan_matches,
+        "east_matches": east_matches,
         "total_kyokus": total_kyokus,
         "has_hand_stats": total_kyokus > 0 and (win_rate > 0 or deal_in_rate > 0),
         "rank_counts": rank_counts,
-        "rank_avg_scores": [0, 0, 0, 0],
+        "rank_avg_scores": rank_avg_scores,
         "avg_rank": avg_rank,
         "bust_rate": bust_rate,
-        "wins": int(round(total_kyokus * win_rate / 100.0)),
-        "deal_ins": int(round(total_kyokus * deal_in_rate / 100.0)),
-        "riichi_kyokus": int(round(total_kyokus * riichi_rate / 100.0)),
-        "call_kyokus": int(round(total_kyokus * call_rate / 100.0)),
-        "draw_kyokus": int(round(total_kyokus * 0.13)),
+        "wins": wins_cnt or int(round(total_kyokus * win_rate / 100.0)),
+        "deal_ins": deal_in_cnt or int(round(total_kyokus * deal_in_rate / 100.0)),
+        "riichi_kyokus": liqi_sum or int(round(total_kyokus * riichi_rate / 100.0)),
+        "call_kyokus": ming_sum or int(round(total_kyokus * call_rate / 100.0)),
+        "draw_kyokus": draw_total or int(round(total_kyokus * 0.13)),
         "win_rate": win_rate,
         "tsumo_share": tsumo_share,
         "deal_in_rate": deal_in_rate,
@@ -832,13 +967,14 @@ def import_majsoul_client_sync(payload: dict[str, Any]) -> dict[str, Any]:
         "avg_win_points": avg_win_pts,
         "avg_deal_in_points": avg_di_pts,
         "avg_win_turn": avg_win_turn,
-        "draw_tenpai_rate": draw_tenpai,
+        "draw_rate": draw_rate,
+        "draw_tenpai_rate": draw_tenpai_rate,
         "riichi_win_rate": riichi_win,
         "win_efficiency": int(round(win_rate / 100.0 * avg_win_pts)),
         "dealin_loss_ev": int(round(deal_in_rate / 100.0 * avg_di_pts)),
         "net_point_efficiency": int(round(win_rate / 100.0 * avg_win_pts - deal_in_rate / 100.0 * avg_di_pts)),
     }
-    existing["recent_matches"] = payload.get("recent_matches") or existing.get("recent_matches") or []
+    existing["recent_matches"] = parsed_recent or payload.get("recent_matches") or existing.get("recent_matches") or []
     save_accounts(accounts)
     return existing
 
