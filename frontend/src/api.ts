@@ -160,7 +160,74 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ rule_preset: rulePreset }),
     }),
-  getCareerStats: () => jsonFetch<CareerStats>('/api/stats'),
+  getCareerStats: (params?: { scope?: string; include_local?: boolean; account_ids?: string[] }) => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.include_local !== undefined) qs.set('include_local', String(params.include_local));
+    if (params?.account_ids && params.account_ids.length > 0) qs.set('account_ids', params.account_ids.join(','));
+    const qstr = qs.toString();
+    return jsonFetch<CareerStats>(`/api/stats${qstr ? `?${qstr}` : ''}`);
+  },
+  updateCareerGoal: (goal: {
+    platform: 'tenhou' | 'majsoul';
+    current_rank_id: string;
+    target_rank_id: string;
+    current_pt: number;
+  }) =>
+    jsonFetch<{ goal: CareerStats['goal']; stats: CareerStats }>('/api/stats/goal', {
+      method: 'PUT',
+      body: JSON.stringify(goal),
+    }),
+  searchMajsoulPlayers: (q: string) =>
+    jsonFetch<{ items: import('./types').MajsoulSearchHit[] }>(
+      `/api/stats/majsoul/search?q=${encodeURIComponent(q)}`,
+    ),
+  bindMajsoulAccount: (payload: { account_id: number; nickname?: string; label?: string; modes?: string }) =>
+    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/majsoul', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  bindTenhouAccount: (payload: {
+    tenhou_name: string;
+    label?: string;
+    min_level?: number;
+    play_length?: number;
+    manual_hand_overlay?: Record<string, number>;
+  }) =>
+    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/tenhou', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  saveManualAccount: (payload: Record<string, unknown>) =>
+    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncAccount: (accountId: string) =>
+    jsonFetch<{ account: Record<string, unknown> }>(
+      `/api/stats/accounts/${encodeURIComponent(accountId)}/sync`,
+      { method: 'POST' },
+    ),
+  syncAllAccounts: () =>
+    jsonFetch<{ updated: string[]; errors: { id: string; label: string; error: string }[] }>(
+      '/api/stats/accounts/sync-all',
+      { method: 'POST' },
+    ),
+  patchAccount: (
+    accountId: string,
+    patch: { enabled?: boolean; label?: string; manual_hand_overlay?: Record<string, number> },
+  ) =>
+    jsonFetch<{ account: Record<string, unknown> }>(
+      `/api/stats/accounts/${encodeURIComponent(accountId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deleteAccount: (accountId: string) =>
+    jsonFetch<{ deleted: boolean }>(`/api/stats/accounts/${encodeURIComponent(accountId)}`, {
+      method: 'DELETE',
+    }),
 };
 
 export function gameWsUrl(gameId: string): string {

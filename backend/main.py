@@ -12,6 +12,18 @@ from pydantic import BaseModel
 
 from backend.engines.mortal_engine import discover_mortal_models, download_mortal_model
 from backend.engines.registry import create_seat_engine, list_engines
+from backend.external_sync import (
+    AMAE_DEFAULT_MODES,
+    add_or_sync_majsoul_account,
+    add_or_sync_tenhou_account,
+    add_or_update_manual_account,
+    delete_saved_account,
+    save_career_goal,
+    search_majsoul_players,
+    sync_all_external_accounts,
+    sync_existing_account,
+    update_account_meta,
+)
 from backend.game_manager import GameManager, mask_event_for_player
 from backend.llm_protocol import build_rdmp_packet
 from backend.models import GameConfig
@@ -427,9 +439,152 @@ async def create_score_quiz(req: ScoreQuizCreateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"生成番符题失败: {e}")
 
 
+class CareerGoalUpdateRequest(BaseModel):
+    platform: str = "majsoul"  # "tenhou" | "majsoul"
+    current_rank_id: str = "ms_adept_3"
+    target_rank_id: str = "ms_expert_1"
+    current_pt: int = 500
+
+
+class MajsoulBindRequest(BaseModel):
+    account_id: int
+    nickname: str = ""
+    label: str = ""
+    modes: str = AMAE_DEFAULT_MODES
+
+
+class TenhouBindRequest(BaseModel):
+    tenhou_name: str
+    label: str = ""
+    min_level: int = 0
+    play_length: int = 0  # 0=all, 1=east, 2=hanchan
+    manual_hand_overlay: Optional[dict[str, Any]] = None
+
+
+class ManualAccountRequest(BaseModel):
+    id: Optional[str] = None
+    platform: str = "majsoul"
+    nickname: str
+    label: str = ""
+    level_label: str = ""
+    rank1: int = 0
+    rank2: int = 0
+    rank3: int = 0
+    rank4: int = 0
+    total_matches: int = 0
+    total_kyokus: int = 0
+    win_rate: float = 0.0
+    deal_in_rate: float = 0.0
+    riichi_rate: float = 0.0
+    call_rate: float = 0.0
+    avg_win_points: int = 0
+    avg_deal_in_points: int = 0
+    draw_tenpai_rate: float = 0.0
+    riichi_win_rate: float = 0.0
+    bust_rate: float = 0.0
+
+
+class AccountPatchRequest(BaseModel):
+    enabled: Optional[bool] = None
+    label: Optional[str] = None
+    manual_hand_overlay: Optional[dict[str, Any]] = None
+
+
 @app.get("/api/stats")
-async def get_career_stats() -> dict[str, Any]:
-    return compute_career_stats()
+async def get_career_stats(
+    scope: str = "all",
+    include_local: bool = True,
+    account_ids: Optional[str] = None,
+) -> dict[str, Any]:
+    ids_list = [x.strip() for x in account_ids.split(",") if x.strip()] if account_ids else None
+    return compute_career_stats(scope=scope, include_local=include_local, account_ids=ids_list)
+
+
+@app.put("/api/stats/goal")
+async def update_career_goal(req: CareerGoalUpdateRequest) -> dict[str, Any]:
+    saved = save_career_goal(req.model_dump())
+    return {"goal": saved, "stats": compute_career_stats()}
+
+
+@app.get("/api/stats/majsoul/search")
+async def search_majsoul(q: str = "") -> dict[str, Any]:
+    try:
+        items = await search_majsoul_players(q)
+        return {"items": items}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/stats/accounts/majsoul")
+async def bind_majsoul_account(req: MajsoulBindRequest) -> dict[str, Any]:
+    try:
+        acc = await add_or_sync_majsoul_account(
+            account_id=req.account_id,
+            nickname=req.nickname,
+            label=req.label,
+            modes=req.modes,
+        )
+        return {"account": acc}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/stats/accounts/tenhou")
+async def bind_tenhou_account(req: TenhouBindRequest) -> dict[str, Any]:
+    try:
+        acc = await add_or_sync_tenhou_account(
+            tenhou_name=req.tenhou_name,
+            label=req.label,
+            min_level=req.min_level,
+            play_length=req.play_length,
+            manual_hand_overlay=req.manual_hand_overlay,
+        )
+        return {"account": acc}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/stats/accounts/manual")
+async def save_manual_account(req: ManualAccountRequest) -> dict[str, Any]:
+    acc = add_or_update_manual_account(req.model_dump())
+    return {"account": acc}
+
+
+@app.post("/api/stats/accounts/sync-all")
+async def sync_all_accounts() -> dict[str, Any]:
+    return await sync_all_external_accounts()
+
+
+@app.post("/api/stats/accounts/{account_id}/sync")
+async def sync_one_account(account_id: str) -> dict[str, Any]:
+    try:
+        acc = await sync_existing_account(account_id)
+        return {"account": acc}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.patch("/api/stats/accounts/{account_id}")
+async def patch_account(account_id: str, req: AccountPatchRequest) -> dict[str, Any]:
+    try:
+        acc = update_account_meta(account_id, req.model_dump(exclude_none=True))
+        return {"account": acc}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.delete("/api/stats/accounts/{account_id}")
+async def remove_account(account_id: str) -> dict[str, Any]:
+    ok = delete_saved_account(account_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该账号")
+    return {"deleted": True, "account_id": account_id}
 
 
 # Serve built React app in production mode

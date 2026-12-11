@@ -401,31 +401,166 @@ export interface ScoreQuizProblem {
   };
 }
 
-export interface CareerStats {
+export interface RankCatalogItem {
+  id: string;
+  platform: 'tenhou' | 'majsoul';
+  order: number;
+  name: string;
+  room: string;
+  init_pt: number;
+  promo_pt: number;
+  min_rate: number;
+  hanchan_pt: number[];
+}
+
+export interface CareerGoalConfig {
+  platform: 'tenhou' | 'majsoul';
+  current_rank_id: string;
+  target_rank_id: string;
+  current_pt: number;
+}
+
+export interface GoalGapCheck {
+  key: string;
+  label: string;
+  current: string;
+  target: string;
+  status: 'pass' | 'close' | 'gap' | 'nodata';
+  gap_score: number;
+  delta_text: string;
+  drill_hint: string;
+  drill_tab: string;
+}
+
+export interface CareerGoalReport {
+  platform: 'tenhou' | 'majsoul';
+  platform_label: string;
+  current_rank: { id: string; name: string; room: string; init_pt: number; promo_pt: number; min_rate: number };
+  target_rank: { id: string; name: string; room: string; min_rate: number };
+  current_pt: number;
+  promo_pt: number;
+  remaining_pt: number;
+  progress_pct: number;
+  hanchan_pt_vector: number[];
+  ev_pt_per_game: number | null;
+  estimated_games_to_promote: number | null;
+  stable_rank_estimate: string;
+  passed_count: number;
+  evaluated_count: number;
+  gap_checks: GoalGapCheck[];
+  action_plan: { title: string; detail: string; drill_tab: string }[];
+}
+
+export interface LinkedAccountSummary {
+  id: string;
+  platform: 'local' | 'majsoul' | 'tenhou';
+  source_type: 'local' | 'amae_koromo' | 'nodocchi' | 'manual';
+  label: string;
+  nickname: string;
+  external_id: string;
+  level_label: string;
+  current_pt?: number | null;
+  rate_4p?: number | null;
+  enabled: boolean;
+  last_synced_at: string;
   total_matches: number;
   total_kyokus: number;
-  rank_counts: number[];
-  rank_rates: number[];
+  has_hand_stats: boolean;
   avg_rank: number;
   top_rate: number;
   last_avoid_rate: number;
+  win_rate: number | null;
+  deal_in_rate: number | null;
+  riichi_rate: number | null;
+  call_rate: number | null;
+  room_counts?: Record<string, number> | null;
+  played_modes?: string[] | null;
+  manual_hand_overlay?: Record<string, number> | null;
+}
+
+export interface MajsoulSearchHit {
+  account_id: number;
+  nickname: string;
+  level_id: number;
+  level_label: string;
+  rank_id: string;
+  score: number;
+  latest_time: string;
+}
+
+export interface CareerStats {
+  scope: string;
+  include_local: boolean;
+  active_sources: string[];
+  total_matches: number;
+  hanchan_matches: number;
+  east_matches: number;
+  total_kyokus: number;
+  rank_counts: number[];
+  rank_rates: number[];
+  rank_avg_scores: number[];
+  avg_rank: number;
+  top_rate: number;
+  top2_rate: number;
+  last_rate: number;
+  last_avoid_rate: number;
+  bust_rate: number;
+  // Deep hand-level metrics
   win_rate: number;
-  tsumo_share: number;
   deal_in_rate: number;
-  riichi_rate: number;
-  riichi_win_rate: number;
-  call_rate: number;
-  draw_tenpai_rate: number;
+  win_minus_dealin: number;
+  tsumo_share: number;
+  dama_win_share: number;
+  mangan_plus_rate: number;
   avg_win_points: number;
   avg_deal_in_points: number;
+  win_efficiency: number;
+  dealin_loss_ev: number;
+  net_point_efficiency: number;
+  avg_kyoku_delta: number;
+  avg_win_turn: number;
+  // Riichi quality
+  riichi_rate: number;
+  riichi_win_rate: number;
+  riichi_deal_in_rate: number;
+  riichi_net_ev: number;
+  first_riichi_rate: number;
+  chase_riichi_rate: number;
+  avg_riichi_turn: number;
+  riichi_good_shape_rate: number;
+  ippatsu_rate: number;
+  uradora_rate: number;
+  // Calling & draw & defense detail
+  call_rate: number;
+  call_win_rate: number;
+  call_deal_in_rate: number;
+  draw_rate: number;
+  draw_tenpai_rate: number;
+  deal_in_while_riichi_rate: number;
+  deal_in_while_open_rate: number;
+  deal_in_to_riichi_share: number;
+  deal_in_to_call_share: number;
+  be_tsumo_mangan_rate: number;
+  playstyle: { archetype: string; tags: string[]; summary: string };
   advice: string[];
+  goal: CareerGoalConfig;
+  goal_report: CareerGoalReport;
+  rank_catalogs: { tenhou: RankCatalogItem[]; majsoul: RankCatalogItem[] };
+  accounts: LinkedAccountSummary[];
+  rank_trend: { rank: number; score: number; label: string; source: string; room: string; time: string }[];
   recent_matches: {
-    replay_id: string;
+    source: 'local' | 'majsoul' | 'tenhou';
+    account_id?: string;
+    account_label: string;
+    replay_id?: string;
+    match_id: string;
+    external_url?: string;
     created_at: string;
     mode: string;
+    room_label: string;
     rank: number;
     score: number;
-    kyoku_count: number;
+    kyoku_count?: number;
   }[];
 }
 

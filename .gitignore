@@ -20,11 +20,15 @@ models/akochan_tactics/
 # Third-party cloned & compiled engines (reproducible via setup.sh)
 vendor/
 
-# Personal replay logs & mid-game checkpoints
+# Personal replay logs, checkpoints & linked external accounts
 data/replays/*.json
 data/replays/*.jsonl
 data/last_session.json
 data/last_session.json.tmp
+data/career_accounts.json
+data/career_accounts.json.tmp
+data/career_goal.json
+data/career_goal.json.tmp
 
 # Rust build artifacts (for upcoming self-built engine_rs/)
 target/
