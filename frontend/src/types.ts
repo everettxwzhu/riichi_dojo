@@ -405,3 +405,18 @@ export interface CareerStats {
     kyoku_count: number;
   }[];
 }
+
+export interface ResumableGameInfo {
+  game_id: string;
+  mode: string;
+  rule_preset: string;
+  kyoku_label: string;
+  honba: number;
+  human_score: number;
+  scores: number[];
+  remaining_tiles: number;
+  saved_at: string;
+  player_names: string[];
+  coach_mode: 'off' | 'peek' | 'live';
+  is_live: boolean;
+}

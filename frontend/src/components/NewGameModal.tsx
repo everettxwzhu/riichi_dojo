@@ -14,7 +14,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
   const defaultAko = available.find((e) => e.id === 'akochan')?.id || 'balanced';
   const defaultAkoTop = available.find((e) => e.id === 'akochan_top')?.id || defaultMortal;
 
-  const [mode, setMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-east');
+  const [mode, setMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-half');
   const [rulePreset, setRulePreset] = useState<'tenhou' | 'mleague' | 'majsoul'>('tenhou');
   const [randomFirstDealer, setRandomFirstDealer] = useState<boolean>(true);
   const [spectate, setSpectate] = useState(false);
@@ -26,7 +26,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
   ]);
   const [coachEngine, setCoachEngine] = useState<string>(defaultMortal);
   const [coachMode, setCoachMode] = useState<'off' | 'peek' | 'live'>('live');
-  const [aiDelayMs, setAiDelayMs] = useState<number>(220);
+  const [aiDelayMs, setAiDelayMs] = useState<number>(680);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,8 +246,8 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
           </label>
           <input
             type="range"
-            min={50}
-            max={700}
+            min={200}
+            max={1400}
             step={50}
             value={aiDelayMs}
             onChange={(e) => setAiDelayMs(Number(e.target.value))}

@@ -77,6 +77,26 @@ async def create_game(config: GameConfig) -> dict[str, Any]:
     return {"game_id": session.game_id, "state": session.get_state().model_dump()}
 
 
+@app.get("/api/games/resumable")
+async def get_resumable_game() -> dict[str, Any]:
+    return {"resumable": game_manager.get_resumable_info()}
+
+
+@app.post("/api/games/resume")
+async def resume_last_game() -> dict[str, Any]:
+    try:
+        session = await game_manager.resume_last_game()
+        return {"game_id": session.game_id, "state": session.get_state().model_dump()}
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.delete("/api/games/resumable")
+async def discard_resumable_game() -> dict[str, Any]:
+    game_manager.discard_resumable()
+    return {"ok": True}
+
+
 @app.get("/api/games/{game_id}")
 async def get_game(game_id: str) -> dict[str, Any]:
     session = game_manager.get(game_id)

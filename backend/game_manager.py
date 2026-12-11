@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
 import time
 import uuid
@@ -45,6 +46,9 @@ from backend.tiles import (
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPLAYS_DIR = PROJECT_ROOT / "data" / "replays"
 REPLAYS_DIR.mkdir(parents=True, exist_ok=True)
+CHECKPOINT_PATH = PROJECT_ROOT / "data" / "last_session.json"
+
+SEAT_CODENAMES = ["青岚", "赤狐", "白羽", "玄鸦"]
 
 KYOKU_NUM_ZH = {1: "一", 2: "二", 3: "三", 4: "四"}
 ENGINE_DISPLAY_NAMES = {
@@ -242,9 +246,13 @@ class GameSession:
         config: GameConfig,
         *,
         prebuilt_env: Optional[tuple[Any, dict[int, Any]]] = None,
+        prior_mjai_log: Optional[list[dict[str, Any]]] = None,
+        player_names_override: Optional[list[str]] = None,
+        persist_checkpoint: bool = True,
     ):
         self.game_id = uuid.uuid4().hex[:10]
         self.config = config
+        self.persist_checkpoint = persist_checkpoint
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if prebuilt_env is not None:
             self.env, self.obs_dict = prebuilt_env
@@ -256,27 +264,21 @@ class GameSession:
                 random_first_dealer=config.random_first_dealer,
             )
             self.obs_dict = self.env.reset()
-        self._mjai_log: list[dict[str, Any]] = []
+        self._mjai_log: list[dict[str, Any]] = list(prior_mjai_log) if prior_mjai_log else []
+        self._env_log_cursor: int = 0
         self._sync_mjai_log()
         self.step_id = 0
         self.status: str = "playing"  # playing | round_end | game_end
         self._ai_game_mode = "4p-red-half" if config.mode == "4p-red-half" else "4p-red-east"
 
-        # Player labels
-        self.player_names: list[str] = []
-        counts: dict[str, int] = {}
-        for seat in range(4):
-            eid = "human" if seat == config.human_seat else config.seat_engines[seat]
-            base_name = get_engine_display_name(eid)
-            if eid == "human":
-                self.player_names.append("你")
-            else:
-                # Shorten parentheses for clean Tenhou seat plate
-                short = base_name.split("（")[0].strip()
-                counts[short] = counts.get(short, 0) + 1
-                total_same = sum(1 for s in range(4) if s != config.human_seat and config.seat_engines[s] == eid)
-                suffix = f" {counts[short]}" if total_same > 1 else ""
-                self.player_names.append(f"{short}{suffix}")
+        # Clean 4-seat codenames (e.g. 青岚(你) / 赤狐 / 白羽 / 玄鸦)
+        if player_names_override and len(player_names_override) == 4:
+            self.player_names = list(player_names_override)
+        else:
+            self.player_names = [
+                f"{SEAT_CODENAMES[seat]}(你)" if seat == config.human_seat else SEAT_CODENAMES[seat]
+                for seat in range(4)
+            ]
 
         # Seat engines & MJAI cursors
         self.seat_engines: list[Optional[BaseSeatEngine]] = [None, None, None, None]
@@ -321,8 +323,9 @@ class GameSession:
         # Tenhou-style toggles (Chinese UI)
         self.tenhou_toggles = {"auto_win": False, "no_call": False, "auto_tsumogiri": False}
 
-        # Sync initial kyoku events
+        # Sync initial kyoku events & write initial checkpoint
         self._sync_rivers_from_log()
+        self._save_checkpoint()
 
         # Background AI driver coordination
         self._ws_send: Optional[Callable[[dict[str, Any]], Coroutine[Any, Any, None]]] = None
@@ -331,10 +334,59 @@ class GameSession:
         self._closed = False
 
     def _sync_mjai_log(self) -> None:
-        cur_len = len(self._mjai_log)
-        if self.env.mjai_log_len() > cur_len:
-            raw = self.env.mjai_log_slice_json(cur_len)
-            self._mjai_log.extend(json.loads(raw))
+        env_len = self.env.mjai_log_len()
+        if env_len > self._env_log_cursor:
+            raw = self.env.mjai_log_slice_json(self._env_log_cursor)
+            chunk = json.loads(raw)
+            # Avoid duplicate start_game when resuming with prior_mjai_log
+            if self._mjai_log and chunk and chunk[0].get("type") == "start_game":
+                chunk = chunk[1:]
+            self._mjai_log.extend(chunk)
+            self._env_log_cursor = env_len
+
+    def _save_checkpoint(self) -> None:
+        if not self.persist_checkpoint or self.config.human_seat < 0:
+            return
+        if self.status == "game_end" or self.env.done():
+            self._clear_checkpoint_if_mine()
+            return
+        try:
+            rw, knum, honba, rsticks, oya = self._current_round_meta()
+            payload = {
+                "game_id": self.game_id,
+                "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "status": self.status,
+                "config": self.config.model_dump(),
+                "player_names": self.player_names,
+                "kyoku_label": format_kyoku_label(rw, knum),
+                "round_wind_int": int(self.env.round_wind),
+                "kyoku_idx": int(self.env.kyoku_idx),
+                "oya": oya,
+                "honba": honba,
+                "riichi_sticks": rsticks,
+                "first_dealer": int(self.env.first_dealer),
+                "scores": list(self.env.scores()),
+                "kyoku_start_scores": list(self.kyoku_start_scores),
+                "remaining_tiles": int(self.env.remaining_tiles),
+                "step_id": self.step_id,
+                "wall_tiles": [int(t) for t in self.env.wall_tiles],
+                "tenhou_toggles": dict(self.tenhou_toggles),
+                "events": self._mjai_log,
+            }
+            tmp = CHECKPOINT_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, CHECKPOINT_PATH)
+        except Exception:
+            pass
+
+    def _clear_checkpoint_if_mine(self) -> None:
+        try:
+            if CHECKPOINT_PATH.exists():
+                cur = json.loads(CHECKPOINT_PATH.read_text(encoding="utf-8"))
+                if cur.get("game_id") == self.game_id:
+                    CHECKPOINT_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     def _sync_rivers_from_log(self, up_to: Optional[int] = None) -> None:
         log = self._mjai_log
@@ -1055,23 +1107,26 @@ class GameSession:
             )
             # Clear auto_tsumogiri on round end (standard Tenhou behavior!)
             self.tenhou_toggles["auto_tsumogiri"] = False
+            self._save_checkpoint()
             await self._broadcast()
         else:
             self._sync_rivers_from_log()
             if self.env.done():
                 self._finalize_game()
+            self._save_checkpoint()
             await self._broadcast()
 
     def _finalize_game(self) -> None:
         self.status = "game_end"
         self.round_summary = None
         self.frozen_state = None
+        self._clear_checkpoint_if_mine()
         replay_id = self._save_replay()
         self.game_summary = GameSummary(
             game_id=self.game_id,
             replay_id=replay_id,
             scores=list(self.env.scores()),
-            ranks=list(self.env.ranks()),
+            ranks=[int(r) for r in self.env.ranks()],
             names=list(self.player_names),
             seat_engines=list(self.config.seat_engines),
         )
@@ -1091,6 +1146,7 @@ class GameSession:
             self.status = "playing"
             # Sync rivers for the already-dealt next kyoku
             self._sync_rivers_from_log()
+            self._save_checkpoint()
             await self._broadcast()
         self._ensure_driver_running()
         return self._build_table_state()
@@ -1126,9 +1182,13 @@ class GameSession:
                 if self.status != "playing" or self.env.done():
                     return
 
-                # Uniform Tenhou metronome pacing (absorbs compute time variance between Mortal & Akochan!)
+                # Relaxed, readable Tenhou metronome pacing
                 base_beat = self.config.ai_delay_ms / 1000.0
-                min_beat = 0.0 if base_beat <= 0 else (max(base_beat * 2.2, 0.72) if self._last_step_was_call else max(base_beat, 0.28))
+                min_beat = (
+                    0.0
+                    if base_beat <= 0
+                    else (max(base_beat * 1.8, 1.15) if self._last_step_was_call else max(base_beat, 0.55))
+                )
 
                 human_seat = self.config.human_seat
                 if human_seat >= 0 and human_seat in self.obs_dict:
@@ -1137,8 +1197,8 @@ class GameSession:
                     if auto_res is not None:
                         auto_act, should_pause = auto_res
                         if should_pause and base_beat > 0:
-                            # Let the player visibly see their drawn tile for ~340ms before auto-tsumogiri
-                            rem = max(base_beat, 0.34) - (time.monotonic() - self._last_broadcast_ts)
+                            # Let the player clearly see their drawn tile before auto-tsumogiri
+                            rem = max(base_beat * 0.8, 0.55) - (time.monotonic() - self._last_broadcast_ts)
                             if rem > 0:
                                 await asyncio.sleep(rem)
                         chosen_actions: dict[int, Any] = {human_seat: auto_act}
@@ -1377,19 +1437,183 @@ def _reconstruct_takeover_env(
     return env, obs_dict
 
 
+def _restore_session_from_checkpoint(ckpt: dict[str, Any]) -> GameSession:
+    """Reconstruct an unfinished GameSession from persisted `data/last_session.json`."""
+    cfg = GameConfig(**ckpt["config"])
+    events: list[dict[str, Any]] = ckpt.get("events") or []
+
+    last_sk = 0
+    for i in range(len(events) - 1, -1, -1):
+        if events[i].get("type") == "start_kyoku":
+            last_sk = i
+            break
+    prior_events = events[:last_sk]
+    cur_kyoku_evs = events[last_sk:]
+
+    wall_tiles = [int(t) for t in (ckpt.get("wall_tiles") or [])]
+    if len(wall_tiles) != 136:
+        raise ValueError("存档牌山不完整，无法恢复")
+
+    sk = cur_kyoku_evs[0] if cur_kyoku_evs and cur_kyoku_evs[0].get("type") == "start_kyoku" else {}
+    wind_to_int = {"E": 0, "S": 1, "W": 2, "N": 3}
+    rw_int = wind_to_int.get(str(sk.get("bakaze", "E")), int(ckpt.get("round_wind_int", 0)))
+    knum = int(sk.get("kyoku", int(ckpt.get("kyoku_idx", 0)) + 1))
+    honba = int(sk.get("honba", ckpt.get("honba", 0)))
+    kyotaku = int(sk.get("kyotaku", ckpt.get("riichi_sticks", 0)))
+    oya = int(sk.get("oya", ckpt.get("oya", 0)))
+    start_scores = [int(x) for x in sk.get("scores", ckpt.get("kyoku_start_scores", [25000, 25000, 25000, 25000]))]
+
+    rule = _build_rule_config(cfg.rule_preset, cfg.mode)
+    env, obs_dict = riichi_engine.RiichiEnv.from_custom_kyoku(
+        wall_tiles=wall_tiles,
+        round_wind=rw_int,
+        kyoku_idx=knum - 1,
+        oya=oya,
+        honba=honba,
+        riichi_sticks=kyotaku,
+        scores=start_scores,
+        game_mode=cfg.mode,
+        rule=rule,
+        seed=str(cfg.seed) if cfg.seed is not None else f"resume-{ckpt.get('game_id', 'x')}",
+    )
+
+    def pass_all(cur_obs: dict[int, Any]) -> dict[int, Any]:
+        acts = {}
+        for s, o in cur_obs.items():
+            legal = o.legal_actions()
+            p_act = next((a for a in legal if a.action_type == ActionType.PASS), None)
+            if p_act is not None:
+                acts[s] = p_act
+        return env.step(acts) if acts else cur_obs
+
+    def is_response_phase(cur_obs: dict[int, Any]) -> bool:
+        if not cur_obs:
+            return False
+        first_o = next(iter(cur_obs.values()))
+        return any(a.action_type == ActionType.PASS for a in first_o.legal_actions())
+
+    for ev in cur_kyoku_evs[1:]:
+        if env.done():
+            break
+        t = ev.get("type")
+        if t in ("tsumo", "dora", "reach_accepted", "end_kyoku"):
+            if t == "tsumo" and is_response_phase(obs_dict):
+                obs_dict = pass_all(obs_dict)
+            continue
+        if t in ("reach", "dahai", "ankan", "kakan"):
+            actor = int(ev["actor"])
+            if is_response_phase(obs_dict):
+                obs_dict = pass_all(obs_dict)
+            if actor in obs_dict:
+                act = _match_mjai_to_legal(obs_dict[actor], ev)
+                if act is not None:
+                    obs_dict = env.step({actor: act})
+        elif t in ("chi", "pon", "daiminkan"):
+            actor = int(ev["actor"])
+            if is_response_phase(obs_dict):
+                acts: dict[int, Any] = {}
+                for s, o in obs_dict.items():
+                    if s == actor:
+                        acts[s] = _match_mjai_to_legal(o, ev)
+                    else:
+                        legal = o.legal_actions()
+                        acts[s] = next((a for a in legal if a.action_type == ActionType.PASS), legal[0])
+                obs_dict = env.step(acts)
+
+    session = GameSession(
+        cfg,
+        prebuilt_env=(env, obs_dict),
+        prior_mjai_log=prior_events,
+        player_names_override=ckpt.get("player_names"),
+        persist_checkpoint=True,
+    )
+    session.step_id = int(ckpt.get("step_id", 0))
+    if isinstance(ckpt.get("tenhou_toggles"), dict):
+        for k in ("auto_win", "no_call", "auto_tsumogiri"):
+            if k in ckpt["tenhou_toggles"]:
+                session.tenhou_toggles[k] = bool(ckpt["tenhou_toggles"][k])
+    session._save_checkpoint()
+    return session
+
+
 class GameManager:
     def __init__(self) -> None:
         self.sessions: dict[str, GameSession] = {}
 
-    async def create_game(self, config: GameConfig) -> GameSession:
-        # Clean up old sessions if too many (keep solo local memory tiny)
+    async def create_game(self, config: GameConfig, *, persist_checkpoint: bool = True) -> GameSession:
         if len(self.sessions) > 6:
             oldest_id = next(iter(self.sessions))
             old = self.sessions.pop(oldest_id)
             await old.close()
-        session = GameSession(config)
+        session = GameSession(config, persist_checkpoint=persist_checkpoint)
         self.sessions[session.game_id] = session
         return session
+
+    def get_resumable_info(self) -> Optional[dict[str, Any]]:
+        for sess in reversed(list(self.sessions.values())):
+            if sess.config.human_seat >= 0 and sess.status != "game_end" and not sess.env.done():
+                rw, knum, honba, _, _ = sess._current_round_meta()
+                scores = list(sess.env.scores())
+                hs = sess.config.human_seat
+                return {
+                    "game_id": sess.game_id,
+                    "mode": sess.config.mode,
+                    "rule_preset": sess.config.rule_preset,
+                    "kyoku_label": format_kyoku_label(rw, knum),
+                    "honba": honba,
+                    "human_score": scores[hs] if 0 <= hs < 4 else scores[0],
+                    "scores": scores,
+                    "remaining_tiles": int(sess.env.remaining_tiles),
+                    "saved_at": sess.created_at,
+                    "player_names": list(sess.player_names),
+                    "coach_mode": sess.coach_mode,
+                    "is_live": True,
+                }
+
+        if CHECKPOINT_PATH.exists():
+            try:
+                ckpt = json.loads(CHECKPOINT_PATH.read_text(encoding="utf-8"))
+                cfg = ckpt.get("config") or {}
+                hs = int(cfg.get("human_seat", 0))
+                scores = ckpt.get("scores") or [25000, 25000, 25000, 25000]
+                return {
+                    "game_id": ckpt.get("game_id", ""),
+                    "mode": cfg.get("mode", "4p-red-half"),
+                    "rule_preset": cfg.get("rule_preset", "tenhou"),
+                    "kyoku_label": ckpt.get("kyoku_label", "东一局"),
+                    "honba": int(ckpt.get("honba", 0)),
+                    "human_score": int(scores[hs]) if 0 <= hs < 4 else int(scores[0]),
+                    "scores": scores,
+                    "remaining_tiles": int(ckpt.get("remaining_tiles", 70)),
+                    "saved_at": ckpt.get("saved_at", ""),
+                    "player_names": ckpt.get("player_names", SEAT_CODENAMES),
+                    "coach_mode": cfg.get("coach_mode", "off"),
+                    "is_live": False,
+                }
+            except Exception:
+                return None
+        return None
+
+    async def resume_last_game(self) -> GameSession:
+        for sess in reversed(list(self.sessions.values())):
+            if sess.config.human_seat >= 0 and sess.status != "game_end" and not sess.env.done():
+                return sess
+
+        if not CHECKPOINT_PATH.exists():
+            raise ValueError("没有可继续的未完成对局")
+        ckpt = json.loads(CHECKPOINT_PATH.read_text(encoding="utf-8"))
+        session = _restore_session_from_checkpoint(ckpt)
+        self.sessions[session.game_id] = session
+        return session
+
+    def discard_resumable(self) -> None:
+        CHECKPOINT_PATH.unlink(missing_ok=True)
+        for gid in [
+            k
+            for k, s in self.sessions.items()
+            if s.config.human_seat >= 0 and s.status != "game_end"
+        ]:
+            self.sessions.pop(gid, None)
 
     async def create_takeover_game(
         self,
@@ -1399,7 +1623,7 @@ class GameManager:
         coach_engine: str = "mortal",
         coach_mode: str = "live",
         opponent_engine: str = "mortal",
-        ai_delay_ms: int = 260,
+        ai_delay_ms: int = 680,
     ) -> GameSession:
         if len(self.sessions) > 6:
             oldest_id = next(iter(self.sessions))
@@ -1425,7 +1649,7 @@ class GameManager:
             coach_mode=coach_mode,  # type: ignore[arg-type]
             ai_delay_ms=ai_delay_ms,
         )
-        session = GameSession(cfg, prebuilt_env=prebuilt)
+        session = GameSession(cfg, prebuilt_env=prebuilt, persist_checkpoint=False)
         self.sessions[session.game_id] = session
         return session
 

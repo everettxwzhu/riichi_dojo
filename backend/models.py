@@ -38,14 +38,14 @@ class CoachAdvice(BaseModel):
 
 
 class GameConfig(BaseModel):
-    mode: Literal["4p-red-east", "4p-red-half", "4p-red-single"] = "4p-red-east"
+    mode: Literal["4p-red-east", "4p-red-half", "4p-red-single"] = "4p-red-half"
     rule_preset: Literal["tenhou", "mleague", "majsoul"] = "tenhou"
-    random_first_dealer: bool = False
+    random_first_dealer: bool = True
     human_seat: int = 0  # 0..3, or -1 for 4-AI spectate
     seat_engines: list[str] = Field(default_factory=lambda: ["human", "mortal", "akochan", "balanced"])
     coach_engine: str = "mortal"
     coach_mode: Literal["off", "peek", "live"] = "live"
-    ai_delay_ms: int = 240
+    ai_delay_ms: int = 680
     seed: Optional[str | int] = None
 
 

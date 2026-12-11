@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Brain, CheckCircle2, Cpu, Eye, History, Play, Shield, Swords, Trash2 } from 'lucide-react';
+import { Brain, CheckCircle2, Cpu, Eye, History, Play, RotateCw, Shield, Swords, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { EngineInfo, GameConfig, ReplayMeta } from '../types';
+import type { EngineInfo, GameConfig, ReplayMeta, ResumableGameInfo } from '../types';
 import { TileSvg } from './TileSvg';
 
 export interface StartMatchOptions {
@@ -13,6 +13,7 @@ export interface StartMatchOptions {
 interface LobbyPageProps {
   engines: EngineInfo[];
   onStartMatch: (opts: StartMatchOptions) => void;
+  onResumeMatch: () => Promise<void> | void;
   onOpenReview: (replayId?: string) => void;
   onOpenModels: () => void;
 }
@@ -22,6 +23,7 @@ type PlayMode = 'pure' | 'coach' | 'spectate';
 export const LobbyPage: React.FC<LobbyPageProps> = ({
   engines,
   onStartMatch,
+  onResumeMatch,
   onOpenReview,
   onOpenModels,
 }) => {
@@ -34,7 +36,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const akoBal = availSet.has('akochan_balanced') ? 'akochan_balanced' : akoTenhou;
 
   const [playMode, setPlayMode] = useState<PlayMode>('pure');
-  const [ruleMode, setRuleMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-east');
+  const [ruleMode, setRuleMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-half');
   const [rulePreset, setRulePreset] = useState<'tenhou' | 'mleague' | 'majsoul'>('tenhou');
   const [randomFirstDealer, setRandomFirstDealer] = useState<boolean>(true);
   const [seatEngines, setSeatEngines] = useState<string[]>([
@@ -45,9 +47,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   ]);
   const [coachEngine, setCoachEngine] = useState<string>(mortalId);
   const [coachDisplay, setCoachDisplay] = useState<'live' | 'peek'>('live');
-  const [aiDelayMs, setAiDelayMs] = useState<number>(380);
+  const [aiDelayMs, setAiDelayMs] = useState<number>(680);
   const [recentReplays, setRecentReplays] = useState<ReplayMeta[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [resumable, setResumable] = useState<ResumableGameInfo | null>(null);
+  const [resuming, setResuming] = useState(false);
 
   const initializedRef = useRef(false);
 
@@ -73,7 +77,26 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
   useEffect(() => {
     api.listReplays().then((list) => setRecentReplays(list.slice(0, 6))).catch(() => {});
+    api.getResumableGame().then((res) => setResumable(res.resumable)).catch(() => {});
   }, []);
+
+  const handleResumeClick = async () => {
+    setResuming(true);
+    try {
+      await onResumeMatch();
+    } finally {
+      setResuming(false);
+    }
+  };
+
+  const handleDiscardResumable = async () => {
+    try {
+      await api.discardResumableGame();
+      setResumable(null);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleDeleteReplay = async (e: React.MouseEvent, replayId: string) => {
     e.stopPropagation();
@@ -170,6 +193,55 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Resumable Unfinished Match Banner */}
+        {resumable && (
+          <div className="bg-gradient-to-r from-emerald-950/90 via-[#102b22]/95 to-amber-950/60 border border-amber-400/50 rounded-2xl px-5 py-4 shadow-xl flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
+                <RotateCw className="w-5 h-5 text-amber-300" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-black text-amber-200">检测到上次未打完的对局</span>
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-600/35 border border-emerald-400/40 text-emerald-100 font-semibold">
+                    {resumable.mode === '4p-red-half'
+                      ? '半庄战'
+                      : resumable.mode === '4p-red-single'
+                        ? '一局战'
+                        : '东风战'}
+                    {' · '}
+                    {resumable.kyoku_label}
+                    {resumable.honba > 0 ? ` ${resumable.honba}本场` : ''}
+                  </span>
+                </div>
+                <div className="text-xs text-stone-300 mt-1 font-mono">
+                  你的点数 <b className="text-amber-300">{resumable.human_score.toLocaleString()}</b> · 牌山余{' '}
+                  <b>{resumable.remaining_tiles}</b> 枚 · 保存于 {resumable.saved_at}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDiscardResumable}
+                className="px-3 py-2 rounded-lg text-xs bg-black/35 hover:bg-black/55 border border-white/15 text-stone-300 cursor-pointer"
+              >
+                放弃存档
+              </button>
+              <button
+                type="button"
+                disabled={resuming}
+                onClick={handleResumeClick}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-stone-950 shadow-lg cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                {resuming ? '正在恢复牌桌…' : '继续上次对局'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Main 2-Column Lobby Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -325,9 +397,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
-                      [180, '极速'],
-                      [380, '标准'],
-                      [620, '舒缓'],
+                      [380, '较快'],
+                      [680, '标准'],
+                      [1050, '舒缓'],
                     ] as const
                   ).map(([ms, label]) => (
                     <button

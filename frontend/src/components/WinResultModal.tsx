@@ -554,13 +554,15 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
               </div>
             )}
 
-            {/* Authentic Tenhou 4-Seat Score Transfer Ledger (explicitly shows 得分 / 丢分 / 立直棒 -1000!) */}
+            {/* Clean Tenhou 4-Seat Score Breakdown (shows each event: +6000 / -1000 / +1000) */}
             <div className="bg-[#081512] rounded-xl p-3.5 border border-white/10 space-y-2">
               <div className="flex items-center justify-between text-xs text-stone-400 px-1">
-                <span className="font-semibold text-stone-200">本局点数变动（含立直供托 -1000）</span>
+                <span className="font-semibold text-stone-200">点数结算</span>
                 <span className="font-mono">
-                  {(roundSummary.honba ?? 0) > 0 ? `${roundSummary.honba}本场` : '0本场'}
-                  {(roundSummary.kyotaku_total ?? 0) > 0 ? ` · 场上供托 ${roundSummary.kyotaku_total}` : ''}
+                  {(roundSummary.honba ?? 0) > 0 ? `${roundSummary.honba}本场` : ''}
+                  {(roundSummary.kyotaku_total ?? 0) > 0
+                    ? `${(roundSummary.honba ?? 0) > 0 ? ' · ' : ''}供托 ${roundSummary.kyotaku_total}`
+                    : ''}
                 </span>
               </div>
 
@@ -569,10 +571,15 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                   const startScore = roundSummary.start_scores?.[idx] ?? (p.score - (roundSummary.deltas[idx] ?? 0));
                   const riichiPaid = roundSummary.riichi_spent?.[idx] ?? 0;
                   const winDelta = roundSummary.deltas[idx] ?? 0;
+                  const kyotakuTotal = roundSummary.kyotaku_total ?? 0;
+                  const isPrimaryWinner = roundSummary.kind === 'hora' && roundSummary.winners[0]?.seat === idx;
+                  const handDelta = isPrimaryWinner ? winDelta - kyotakuTotal : winDelta;
+                  const kyotakuGain = isPrimaryWinner ? kyotakuTotal : 0;
                   const after = roundSummary.scores_after[idx] ?? p.score;
                   const net = roundSummary.net_deltas?.[idx] ?? (after - startScore);
                   const isWinner = roundSummary.winners.some((w) => w.seat === idx);
                   const isLoser = roundSummary.winners.some((w) => !w.is_tsumo && w.from_seat === idx);
+                  const hasAnyChange = handDelta !== 0 || riichiPaid > 0 || kyotakuGain > 0;
 
                   return (
                     <div
@@ -591,42 +598,41 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-bold text-emerald-300">{WIND_ZH[p.wind]}</span>
                           <span className="text-xs font-bold text-stone-100 truncate">{p.name}</span>
-                          {isWinner && (
-                            <span className="text-[10px] px-1.5 rounded bg-emerald-500/25 text-emerald-200 border border-emerald-400/50 font-bold">
-                              得分
-                            </span>
-                          )}
                           {isLoser && (
                             <span className="text-[10px] px-1.5 rounded bg-red-500/25 text-red-200 border border-red-400/50 font-bold">
                               放铳
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-mono text-stone-400 mt-1 flex flex-wrap items-center gap-1.5">
-                          <span>{startScore}</span>
+                        <div className="text-xs font-mono font-bold mt-1 flex flex-wrap items-center gap-1.5">
+                          {handDelta !== 0 && (
+                            <span
+                              className={handDelta > 0 ? 'text-emerald-300' : 'text-red-400'}
+                              title={roundSummary.kind === 'hora' ? '和牌收支' : '流局收支'}
+                            >
+                              {handDelta > 0 ? `+${handDelta}` : handDelta}
+                            </span>
+                          )}
                           {riichiPaid > 0 && (
-                            <span className="text-amber-300 bg-amber-500/15 border border-amber-400/35 px-1 rounded">
-                              立直 -{riichiPaid}
+                            <span className="text-amber-300" title="立直棒">
+                              -{riichiPaid}
                             </span>
                           )}
-                          {winDelta !== 0 && (
-                            <span className={winDelta > 0 ? 'text-emerald-300' : 'text-red-300'}>
-                              {roundSummary.kind === 'hora' ? '和牌' : '流局'} {winDelta > 0 ? `+${winDelta}` : winDelta}
+                          {kyotakuGain > 0 && (
+                            <span className="text-sky-300" title="收取供托">
+                              +{kyotakuGain}
                             </span>
                           )}
+                          {!hasAnyChange && <span className="text-stone-500 font-normal">±0</span>}
                         </div>
                       </div>
 
                       <div className="text-right shrink-0">
-                        <div
-                          className={`font-mono font-black text-base leading-tight ${
-                            net > 0 ? 'text-emerald-300' : net < 0 ? 'text-red-400' : 'text-stone-400'
-                          }`}
-                        >
-                          {net > 0 ? `+${net}` : net}
+                        <div className="font-mono text-base text-white font-black leading-tight">
+                          {after.toLocaleString()}
                         </div>
-                        <div className="font-mono text-xs text-stone-200 font-semibold mt-0.5">
-                          → {after}
+                        <div className="font-mono text-[10px] text-stone-400 mt-0.5">
+                          原 {startScore.toLocaleString()}
                         </div>
                       </div>
                     </div>

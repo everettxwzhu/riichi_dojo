@@ -106,6 +106,22 @@ export default function App() {
     [connectGameWs],
   );
 
+  const handleResumeMatch = useCallback(async () => {
+    setErrorMsg('');
+    try {
+      const res = await api.resumeLastGame();
+      const useCoach = res.state.coach_mode !== 'off';
+      setShowHelpers(useCoach);
+      setShowCoachDrawer(useCoach);
+      setGameState(res.state);
+      setPeekedAdvice(null);
+      setView('play');
+      connectGameWs(res.game_id);
+    } catch (e) {
+      setErrorMsg(`恢复上次对局失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [connectGameWs]);
+
   const handleRematch = async () => {
     if (!lastConfig) {
       setView('lobby');
@@ -430,6 +446,7 @@ export default function App() {
         <LobbyPage
           engines={engines}
           onStartMatch={handleStartMatch}
+          onResumeMatch={handleResumeMatch}
           onOpenReview={openReview}
           onOpenModels={() => setShowModels(true)}
         />

@@ -11,6 +11,7 @@ import type {
   RdmpPacket,
   ReplayData,
   ReplayMeta,
+  ResumableGameInfo,
   ReviewReport,
   ScoreQuizProblem,
   TableState,
@@ -42,6 +43,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(config),
     }),
+
+  getResumableGame: () =>
+    jsonFetch<{ resumable: ResumableGameInfo | null }>('/api/games/resumable'),
+
+  resumeLastGame: () =>
+    jsonFetch<{ game_id: string; state: TableState }>('/api/games/resume', { method: 'POST' }),
+
+  discardResumableGame: () =>
+    jsonFetch<{ ok: boolean }>('/api/games/resumable', { method: 'DELETE' }),
 
   sendAction: (gameId: string, actionIndex: number) =>
     jsonFetch<TableState>(`/api/games/${gameId}/action`, {
