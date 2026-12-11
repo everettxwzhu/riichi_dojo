@@ -11,6 +11,9 @@ fi
 source .venv/bin/activate
 uv pip install -r requirements.txt
 
+echo "=== 1.5 编译自研 Rust 四麻规则引擎 (engine/) ==="
+(cd engine && env -u CONDA_PREFIX VIRTUAL_ENV="$ROOT/.venv" "$ROOT/.venv/bin/maturin" develop --release)
+
 echo "=== 2. 安装并打包前端 (Vite + React) ==="
 (cd frontend && npm install --no-audit --no-fund && npm run build)
 

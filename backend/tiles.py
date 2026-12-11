@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from typing import Any
-import riichienv
-from riichienv import convert
+import riichi_engine
 
 # Standard 34-tile MJAI names
 TILE34_TO_MJAI = [
@@ -82,7 +81,7 @@ YAKU_ZH_MAP = {
 
 
 def tid_to_mjai(tid: int) -> str:
-    return convert.tid_to_mjai(tid)
+    return riichi_engine.tid_to_mjai(int(tid))
 
 
 def mjai_to_t34(pai: str) -> int:
@@ -173,12 +172,7 @@ def format_yaku_name(yaku_id: int) -> tuple[str, str]:
     if yaku_id in YAKU_ID_TABLE:
         zh = YAKU_ID_TABLE[yaku_id][0]
         return zh, zh
-    try:
-        y = riichienv.get_yaku_by_id(yaku_id)
-        zh = YAKU_ZH_MAP.get(y.name_en, y.name)
-        return zh, y.name
-    except Exception:
-        return f"役({yaku_id})", f"Yaku({yaku_id})"
+    return f"役({yaku_id})", f"Yaku({yaku_id})"
 
 
 def build_yaku_breakdown(
@@ -258,31 +252,18 @@ def compute_shanten_and_waits(
     melds_count: int,
     visible_counts: Counter[int],
 ) -> tuple[int, list[dict[str, Any]]]:
-    """Compute shanten for a 3k+1 hand (e.g. 13, 10, 7, 4, 1 tiles) and wait/ukeire tiles."""
+    """Compute shanten for a 3k+1 hand and wait/ukeire tiles in a single Rust call."""
     if not hand_tids:
         return 8, []
     try:
-        shanten = int(riichienv.calculate_shanten(hand_tids))
+        vis_arr = [int(visible_counts.get(i, 0)) for i in range(34)]
+        shanten, raw_waits = riichi_engine.calculate_shanten_and_waits(
+            [int(t) for t in hand_tids], int(melds_count), vis_arr
+        )
+        waits = [{"tile": tile, "remaining": int(rem)} for tile, rem in raw_waits]
+        return int(shanten), waits
     except Exception:
         return 8, []
-
-    waits: list[dict[str, Any]] = []
-    if shanten <= 6:
-        # Check which of 34 tile types decrease shanten (or win if shanten == 0)
-        for t34 in range(34):
-            rem = max(0, 4 - visible_counts.get(t34, 0))
-            if shanten == 0:
-                # Test win by adding tile t34*4
-                test_hand = hand_tids + [t34 * 4]
-                if riichienv.calculate_shanten(test_hand) == -1:
-                    waits.append({"tile": TILE34_TO_MJAI[t34], "remaining": rem})
-            else:
-                if rem == 0:
-                    continue
-                test_hand = hand_tids + [t34 * 4]
-                if riichienv.calculate_shanten(test_hand) < shanten:
-                    waits.append({"tile": TILE34_TO_MJAI[t34], "remaining": rem})
-    return shanten, waits
 
 
 def compute_discard_hints(
@@ -291,31 +272,28 @@ def compute_discard_hints(
     melds_count: int,
     visible_counts: Counter[int],
 ) -> dict[str, dict[str, Any]]:
-    """For each discardable tile in a 3k+2 hand, compute resulting shanten, waits, and ukeire."""
-    hints: dict[str, dict[str, Any]] = {}
-    seen_mjai: set[str] = set()
-    for tid in legal_discard_tids:
-        pai = tid_to_mjai(tid)
-        if pai in seen_mjai:
-            continue
-        seen_mjai.add(pai)
-        idx = -1
-        for i, h in enumerate(hand_tids):
-            if h == tid:
-                idx = i
-                break
-        if idx < 0:
-            continue
-        rem_hand = hand_tids[:idx] + hand_tids[idx + 1 :]
-        shanten, waits = compute_shanten_and_waits(rem_hand, melds_count, visible_counts)
-        total_rem = sum(w["remaining"] for w in waits)
-        hints[pai] = {
-            "shanten": shanten,
-            "is_tenpai": shanten == 0,
-            "waits": waits,
-            "ukeire_total": total_rem,
-        }
-    return hints
+    """Compute resulting shanten, waits, and ukeire for all legal discards in one Rust call."""
+    if not hand_tids or not legal_discard_tids:
+        return {}
+    try:
+        vis_arr = [int(visible_counts.get(i, 0)) for i in range(34)]
+        raw = riichi_engine.compute_discard_hints(
+            [int(t) for t in hand_tids],
+            [int(t) for t in legal_discard_tids],
+            int(melds_count),
+            vis_arr,
+        )
+        hints: dict[str, dict[str, Any]] = {}
+        for pai, (sh, total_rem, raw_waits) in raw.items():
+            hints[pai] = {
+                "shanten": int(sh),
+                "is_tenpai": int(sh) == 0,
+                "waits": [{"tile": tile, "remaining": int(rem)} for tile, rem in raw_waits],
+                "ukeire_total": int(total_rem),
+            }
+        return hints
+    except Exception:
+        return {}
 
 
 def tile_zh(pai: str) -> str:

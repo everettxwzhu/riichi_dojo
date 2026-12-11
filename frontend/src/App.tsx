@@ -214,7 +214,11 @@ export default function App() {
                 返回大厅
               </button>
               <span className="text-stone-400">
-                {gameState?.mode === '4p-red-half' ? '四麻半庄 · 赤' : '四麻东风 · 赤'}
+                {gameState?.mode === '4p-red-half'
+                  ? '四麻半庄 · 赤'
+                  : gameState?.mode === '4p-red-single'
+                    ? '四麻一局 · 赤'
+                    : '四麻东风 · 赤'}
               </span>
               {gameState && gameState.human_seat < 0 && (
                 <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[11px]">
@@ -370,7 +374,13 @@ export default function App() {
                 currentTurn={gameState.current_turn}
                 perspectiveSeat={gameState.human_seat >= 0 ? gameState.human_seat : 0}
                 players={gameState.players}
-                modeLabel={gameState.mode === '4p-red-half' ? '半庄·赤' : '东风·赤'}
+                modeLabel={
+                  gameState.mode === '4p-red-half'
+                    ? '半庄·赤'
+                    : gameState.mode === '4p-red-single'
+                      ? '一局·赤'
+                      : '东风·赤'
+                }
                 status={gameState.status}
                 legalActions={gameState.legal_actions}
                 discardHints={gameState.discard_hints}

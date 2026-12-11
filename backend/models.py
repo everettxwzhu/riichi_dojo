@@ -38,13 +38,15 @@ class CoachAdvice(BaseModel):
 
 
 class GameConfig(BaseModel):
-    mode: Literal["4p-red-east", "4p-red-half"] = "4p-red-east"
+    mode: Literal["4p-red-east", "4p-red-half", "4p-red-single"] = "4p-red-east"
+    rule_preset: Literal["tenhou", "mleague", "majsoul"] = "tenhou"
+    random_first_dealer: bool = False
     human_seat: int = 0  # 0..3, or -1 for 4-AI spectate
     seat_engines: list[str] = Field(default_factory=lambda: ["human", "mortal", "akochan", "balanced"])
     coach_engine: str = "mortal"
     coach_mode: Literal["off", "peek", "live"] = "live"
     ai_delay_ms: int = 240
-    seed: Optional[int] = None
+    seed: Optional[str | int] = None
 
 
 class TileItem(BaseModel):
@@ -136,6 +138,7 @@ class RoundSummary(BaseModel):
     winners: list[WinnerDetail] = Field(default_factory=list)
     tenpai_seats: list[int] = Field(default_factory=list)
     all_hands: list[list[str]] = Field(default_factory=list)
+    wall_hash: str = ""
 
 
 class GameSummary(BaseModel):
@@ -151,6 +154,8 @@ class TableState(BaseModel):
     game_id: str
     status: Literal["playing", "round_end", "game_end"]
     mode: str
+    rule_preset: str = "tenhou"
+    wall_hash: str = ""
     step_id: int
     round_wind: str
     kyoku_number: int

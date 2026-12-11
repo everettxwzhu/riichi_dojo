@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 import time
 from typing import Any, Optional
-import riichienv
-from riichienv import ActionType
+import riichi_engine
+from riichi_engine import ActionType
 
 from backend.engines.base import BaseSeatEngine, EngineDecision
 from backend.models import CandidateAdvice
@@ -143,12 +143,12 @@ class BuiltinSeatEngine(BaseSeatEngine):
                         if num <= 5:
                             suji_against_riichi.add(suit * 9 + num + 3)
 
-        my_shanten = int(riichienv.calculate_shanten(hand_tids)) if len(hand_tids) % 3 == 1 else 8
+        my_shanten = int(riichi_engine.calculate_shanten(hand_tids)) if len(hand_tids) % 3 == 1 else 8
         if len(hand_tids) % 3 == 2:
             # Estimate best shanten after discard
             best_sh = 8
             for i in range(len(hand_tids)):
-                sh = int(riichienv.calculate_shanten(hand_tids[:i] + hand_tids[i + 1 :]))
+                sh = int(riichi_engine.calculate_shanten(hand_tids[:i] + hand_tids[i + 1 :]))
                 if sh < best_sh:
                     best_sh = sh
             my_shanten = best_sh

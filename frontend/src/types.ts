@@ -149,6 +149,7 @@ export interface RoundSummary {
   winners: WinnerDetail[];
   tenpai_seats: number[];
   all_hands: string[][];
+  wall_hash?: string;
 }
 
 export interface GameSummary {
@@ -170,6 +171,8 @@ export interface TableState {
   game_id: string;
   status: 'playing' | 'round_end' | 'game_end';
   mode: string;
+  rule_preset?: string;
+  wall_hash?: string;
   step_id: number;
   round_wind: string;
   kyoku_number: number;
@@ -198,7 +201,9 @@ export interface TableState {
 }
 
 export interface GameConfig {
-  mode: '4p-red-east' | '4p-red-half';
+  mode: '4p-red-east' | '4p-red-half' | '4p-red-single';
+  rule_preset?: 'tenhou' | 'mleague' | 'majsoul';
+  random_first_dealer?: boolean;
   human_seat: number;
   seat_engines: string[];
   coach_engine: string;

@@ -34,7 +34,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const akoBal = availSet.has('akochan_balanced') ? 'akochan_balanced' : akoTenhou;
 
   const [playMode, setPlayMode] = useState<PlayMode>('pure');
-  const [ruleMode, setRuleMode] = useState<'4p-red-east' | '4p-red-half'>('4p-red-east');
+  const [ruleMode, setRuleMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-east');
+  const [rulePreset, setRulePreset] = useState<'tenhou' | 'mleague' | 'majsoul'>('tenhou');
+  const [randomFirstDealer, setRandomFirstDealer] = useState<boolean>(true);
   const [seatEngines, setSeatEngines] = useState<string[]>([
     mortalId,
     mortalId,
@@ -111,6 +113,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     onStartMatch({
       config: {
         mode: ruleMode,
+        rule_preset: rulePreset,
+        random_first_dealer: randomFirstDealer,
         human_seat: isSpectate ? -1 : 0,
         seat_engines: finalSeats,
         coach_engine: coachEngine,
@@ -231,15 +235,16 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               </div>
             </div>
 
-            {/* Step 2: Match Format & AI Pace */}
+            {/* Step 2: Match Format, Rule Preset, Random Dealer & AI Pace */}
             <div className="grid grid-cols-2 gap-4 pt-1 border-t border-white/10">
               <div>
-                <div className="text-xs font-semibold text-stone-400 mb-2">赛制（四麻 · 有赤宝牌）</div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="text-xs font-semibold text-stone-400 mb-2">赛制（自研 Rust 规则引擎 · 赤宝牌）</div>
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       ['4p-red-east', '东风战'],
                       ['4p-red-half', '半庄战'],
+                      ['4p-red-single', '一局战'],
                     ] as const
                   ).map(([val, label]) => (
                     <button
@@ -255,6 +260,60 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                       {label}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-stone-400 mb-2">规则流派</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      ['tenhou', '天凤标准'],
+                      ['mleague', 'M-League'],
+                      ['majsoul', '雀魂规则'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setRulePreset(val)}
+                      className={`py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
+                        rulePreset === val
+                          ? 'bg-amber-600/85 border-amber-400 text-white'
+                          : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-stone-400 mb-2">初始起家分配</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRandomFirstDealer(true)}
+                    className={`py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      randomFirstDealer
+                        ? 'bg-emerald-600/80 border-emerald-400 text-white'
+                        : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'
+                    }`}
+                  >
+                    随机起家（东/南/西/北）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRandomFirstDealer(false)}
+                    className={`py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      !randomFirstDealer
+                        ? 'bg-emerald-600/80 border-emerald-400 text-white'
+                        : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'
+                    }`}
+                  >
+                    固定自家东起
+                  </button>
                 </div>
               </div>
 
@@ -444,7 +503,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold text-stone-100">
-                            {r.mode === '4p-red-half' ? '半庄战' : '东风战'} · {r.kyoku_count} 局
+                            {r.mode === '4p-red-half' ? '半庄战' : r.mode === '4p-red-single' ? '一局战' : '东风战'} · {r.kyoku_count} 局
                           </span>
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-amber-300 font-bold">

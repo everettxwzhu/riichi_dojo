@@ -14,7 +14,9 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
   const defaultAko = available.find((e) => e.id === 'akochan')?.id || 'balanced';
   const defaultAkoTop = available.find((e) => e.id === 'akochan_top')?.id || defaultMortal;
 
-  const [mode, setMode] = useState<'4p-red-east' | '4p-red-half'>('4p-red-east');
+  const [mode, setMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-east');
+  const [rulePreset, setRulePreset] = useState<'tenhou' | 'mleague' | 'majsoul'>('tenhou');
+  const [randomFirstDealer, setRandomFirstDealer] = useState<boolean>(true);
   const [spectate, setSpectate] = useState(false);
   const [seatEngines, setSeatEngines] = useState<string[]>([
     defaultMortal,
@@ -33,6 +35,8 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
       : ['human', seatEngines[1], seatEngines[2], seatEngines[3]];
     onStart({
       mode,
+      rule_preset: rulePreset,
+      random_first_dealer: randomFirstDealer,
       human_seat: spectate ? -1 : 0,
       seat_engines: finalSeats,
       coach_engine: coachEngine,
@@ -54,15 +58,16 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
           </button>
         </div>
 
-        {/* Game Mode */}
+        {/* Game Mode & Rules */}
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs text-stone-400 mb-1.5">对局赛制（天凤四麻赤宝牌）</label>
-            <div className="grid grid-cols-2 gap-1.5">
+            <label className="block text-xs text-stone-400 mb-1.5">对局赛制（自研 Rust 引擎）</label>
+            <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
                   ['4p-red-east', '东风战'],
                   ['4p-red-half', '半庄战'],
+                  ['4p-red-single', '一局战'],
                 ] as const
               ).map(([m, label]) => (
                 <button
@@ -105,6 +110,60 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
                 }`}
               >
                 4 AI 混战观战
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-stone-400 mb-1.5">规则流派</label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['tenhou', '天凤'],
+                  ['mleague', 'M-League'],
+                  ['majsoul', '雀魂'],
+                ] as const
+              ).map(([r, label]) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRulePreset(r)}
+                  className={`py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                    rulePreset === r
+                      ? 'bg-amber-600/85 border-amber-400 text-white'
+                      : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs text-stone-400 mb-1.5">初始起家</label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRandomFirstDealer(true)}
+                className={`py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  randomFirstDealer
+                    ? 'bg-emerald-600 border-emerald-400 text-white'
+                    : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'
+                }`}
+              >
+                随机起家
+              </button>
+              <button
+                type="button"
+                onClick={() => setRandomFirstDealer(false)}
+                className={`py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  !randomFirstDealer
+                    ? 'bg-emerald-600 border-emerald-400 text-white'
+                    : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'
+                }`}
+              >
+                固定东起
               </button>
             </div>
           </div>

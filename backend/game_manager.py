@@ -7,8 +7,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Optional
-import riichienv
-from riichienv import ActionType, Conditions, HandEvaluator, MeldType, convert
+import riichi_engine
+from riichi_engine import ActionType, MeldType, RuleConfig
 
 from backend.engines.base import BaseSeatEngine, EngineDecision
 from backend.engines.registry import create_seat_engine, get_engine_display_name
@@ -29,13 +29,11 @@ from backend.tiles import (
     SEAT_WINDS,
     TILE_LABEL_ZH,
     WIND_NAMES_ZH,
-    build_yaku_breakdown,
     compute_discard_hints,
     compute_shanten_and_waits,
     count_visible_t34,
     dora_from_indicator,
     format_mjai_action_label,
-    format_yaku_name,
     is_red_five,
     normalize_mjai_key,
     tid_to_mjai,
@@ -100,7 +98,15 @@ def format_kyoku_label(round_wind: str, kyoku_num: int) -> str:
     return f"{w}{n}局"
 
 
-def _calc_tier_label(han: int, fu: int, yakuman: bool) -> str:
+def _build_rule_config(preset: str, mode: str) -> RuleConfig:
+    if preset == "mleague":
+        return RuleConfig.mleague(mode)
+    if preset == "majsoul":
+        return RuleConfig.majsoul(mode)
+    return RuleConfig.tenhou(mode)
+
+
+def _calc_tier_label(han: int, fu: int, yakuman: bool, kiriage: bool = False) -> str:
     if yakuman:
         return "双倍役满" if han >= 26 else "役满"
     if han >= 13:
@@ -113,106 +119,14 @@ def _calc_tier_label(han: int, fu: int, yakuman: bool) -> str:
         return "跳满"
     if han >= 5 or (han == 4 and fu >= 40) or (han == 3 and fu >= 70):
         return "满贯"
+    if kiriage and ((han == 4 and fu == 30) or (han == 3 and fu == 60)):
+        return "满贯"
     return ""
 
 
-def _infer_ippatsu_and_double_riichi(log_slice: list[dict[str, Any]], actor: int) -> tuple[bool, bool]:
-    """Scan current kyoku events up to win to check ippatsu and double riichi."""
-    # Find last start_kyoku
-    start_idx = 0
-    for i in range(len(log_slice) - 1, -1, -1):
-        if log_slice[i].get("type") == "start_kyoku":
-            start_idx = i
-            break
-    kyoku_evs = log_slice[start_idx:]
-
-    reach_idx = -1
-    tsumo_before_reach = 0
-    call_before_reach = False
-    for i, ev in enumerate(kyoku_evs):
-        t = ev.get("type")
-        if t in ("chi", "pon", "daiminkan", "ankan", "kakan"):
-            if reach_idx < 0:
-                call_before_reach = True
-        if t == "tsumo" and ev.get("actor") == actor and reach_idx < 0:
-            tsumo_before_reach += 1
-        if t == "reach_accepted" and ev.get("actor") == actor:
-            reach_idx = i
-            break
-
-    if reach_idx < 0:
-        return False, False
-
-    is_double_riichi = (tsumo_before_reach == 1 and not call_before_reach)
-
-    # Ippatsu is valid if no call occurred after reach_accepted and actor had at most 1 tsumo since
-    ippatsu = True
-    actor_tsumos_after = 0
-    for ev in kyoku_evs[reach_idx + 1 :]:
-        t = ev.get("type")
-        if t in ("chi", "pon", "daiminkan", "ankan", "kakan"):
-            ippatsu = False
-            break
-        if t == "tsumo" and ev.get("actor") == actor:
-            actor_tsumos_after += 1
-            if actor_tsumos_after > 1:
-                ippatsu = False
-                break
-        if t == "dahai" and ev.get("actor") == actor and actor_tsumos_after >= 1:
-            ippatsu = False
-            break
-    return ippatsu, is_double_riichi
-
-
-def _evaluate_winner_hand(
-    hand_tids: list[int],
-    melds_raw: list[Any],
-    win_tid: int,
-    dora_tids: list[int],
-    ura_markers: list[str],
-    is_tsumo: bool,
-    is_riichi: bool,
-    is_ippatsu: bool,
-    is_double_riichi: bool,
-    is_haitei: bool,
-    is_houtei: bool,
-    is_rinshan: bool,
-    is_chankan: bool,
-    player_wind: int,
-    round_wind: int,
-    honba: int,
-    riichi_sticks: int,
-) -> Optional[Any]:
-    try:
-        # HandEvaluator expects 13 tiles (+ win_tid passed to calc)
-        tiles_13 = list(hand_tids)
-        if len(tiles_13) % 3 == 2 and win_tid in tiles_13:
-            tiles_13.remove(win_tid)
-        ura_tids = [convert.mjai_to_tid(u) for u in ura_markers] if ura_markers else []
-        cond = Conditions(
-            tsumo=is_tsumo,
-            riichi=is_riichi,
-            double_riichi=is_double_riichi,
-            ippatsu=is_ippatsu,
-            haitei=is_haitei,
-            houtei=is_houtei,
-            rinshan=is_rinshan,
-            chankan=is_chankan,
-            player_wind=player_wind,
-            round_wind=round_wind,
-            honba=0,
-            riichi_sticks=0,
-        )
-        he = HandEvaluator(tiles_13, melds_raw if melds_raw else None)
-        res = he.calc(win_tid, dora_indicators=dora_tids, ura_indicators=ura_tids, conditions=cond)
-        if res and res.is_win:
-            return res
-    except Exception:
-        pass
-    return None
-
-
 def _meld_type_str(mt: Any) -> str:
+    if isinstance(mt, str):
+        return mt.lower()
     if mt == MeldType.Chi:
         return "chi"
     if mt == MeldType.Pon:
@@ -325,14 +239,18 @@ class GameSession:
         self.game_id = uuid.uuid4().hex[:10]
         self.config = config
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.env = riichienv.RiichiEnv(
+        self.env = riichi_engine.RiichiEnv(
             game_mode=config.mode,
-            seed=config.seed,
-            rule=riichienv.GameRule.default_tenhou(),
+            seed=str(config.seed) if config.seed is not None else None,
+            rule=_build_rule_config(config.rule_preset, config.mode),
+            random_first_dealer=config.random_first_dealer,
         )
         self.obs_dict = self.env.reset()
+        self._mjai_log: list[dict[str, Any]] = []
+        self._sync_mjai_log()
         self.step_id = 0
         self.status: str = "playing"  # playing | round_end | game_end
+        self._ai_game_mode = "4p-red-half" if config.mode == "4p-red-half" else "4p-red-east"
 
         # Player labels
         self.player_names: list[str] = []
@@ -357,9 +275,9 @@ class GameSession:
             if seat != config.human_seat:
                 eid = config.seat_engines[seat]
                 try:
-                    self.seat_engines[seat] = create_seat_engine(eid, player_id=seat, game_mode=config.mode)
+                    self.seat_engines[seat] = create_seat_engine(eid, player_id=seat, game_mode=self._ai_game_mode)
                 except Exception:
-                    self.seat_engines[seat] = create_seat_engine("balanced", player_id=seat, game_mode=config.mode)
+                    self.seat_engines[seat] = create_seat_engine("balanced", player_id=seat, game_mode=self._ai_game_mode)
 
         # Coach engine
         self.coach_engine_id = config.coach_engine
@@ -370,10 +288,10 @@ class GameSession:
         self._coach_cache: dict[tuple[int, str], CoachAdvice] = {}
         if config.human_seat >= 0 and self.coach_engine_id:
             try:
-                self.coach = create_seat_engine(self.coach_engine_id, player_id=config.human_seat, game_mode=config.mode)
+                self.coach = create_seat_engine(self.coach_engine_id, player_id=config.human_seat, game_mode=self._ai_game_mode)
             except Exception:
                 self.coach_engine_id = "balanced"
-                self.coach = create_seat_engine("balanced", player_id=config.human_seat, game_mode=config.mode)
+                self.coach = create_seat_engine("balanced", player_id=config.human_seat, game_mode=self._ai_game_mode)
 
         # River / discard tracking from mjai_log (captures tsumogiri, riichi, called flags accurately)
         self.rivers: list[list[DiscardItem]] = [[], [], [], []]
@@ -402,8 +320,14 @@ class GameSession:
         self._lock = asyncio.Lock()
         self._closed = False
 
+    def _sync_mjai_log(self) -> None:
+        cur_len = len(self._mjai_log)
+        if self.env.mjai_log_len() > cur_len:
+            raw = self.env.mjai_log_slice_json(cur_len)
+            self._mjai_log.extend(json.loads(raw))
+
     def _sync_rivers_from_log(self, up_to: Optional[int] = None) -> None:
-        log = self.env.mjai_log
+        log = self._mjai_log
         end = len(log) if up_to is None else min(up_to, len(log))
         while self.mjai_parsed_idx < end:
             ev = log[self.mjai_parsed_idx]
@@ -478,7 +402,7 @@ class GameSession:
         dora_inds = [tid_to_mjai(t) for t in self.env.dora_indicators]
         dora_tiles = [dora_from_indicator(ind) for ind in dora_inds]
         scores = list(self.env.scores())
-        remaining = max(0, len(self.env.wall) - 14)
+        remaining = int(self.env.remaining_tiles)
 
         human_seat = self.config.human_seat
         human_obs = self.obs_dict.get(human_seat) if (human_seat >= 0 and self.status == "playing") else None
@@ -569,6 +493,8 @@ class GameSession:
             game_id=self.game_id,
             status=self.status,  # type: ignore[arg-type]
             mode=self.config.mode,
+            rule_preset=self.config.rule_preset,
+            wall_hash=self.env.wall_hash,
             step_id=self.step_id,
             round_wind=rw,
             kyoku_number=knum,
@@ -621,7 +547,7 @@ class GameSession:
         eng = self.seat_engines[seat]
         if eng is None:
             return None
-        log = self.env.mjai_log
+        log = self._mjai_log
         cursor = self.seat_cursors[seat]
         new_evs = [mask_event_for_player(ev, seat) for ev in log[cursor:]]
         self.seat_cursors[seat] = len(log)
@@ -629,7 +555,7 @@ class GameSession:
             return await eng.feed_events(new_evs, need_action=need_action, obs=obs)
         except Exception:
             # Fallback to builtin balanced for this turn if external engine errors
-            fb = create_seat_engine("balanced", player_id=seat, game_mode=self.config.mode)
+            fb = create_seat_engine("balanced", player_id=seat, game_mode=self._ai_game_mode)
             return await fb.feed_events(new_evs, need_action=need_action, obs=obs)
 
     async def _compute_coach_advice(self, force: bool = False) -> Optional[CoachAdvice]:
@@ -649,7 +575,7 @@ class GameSession:
             self.current_coach_advice = cached
             return cached
 
-        log = self.env.mjai_log
+        log = self._mjai_log
         new_evs = [mask_event_for_player(ev, human_seat) for ev in log[self.coach_cursor :]]
         self.coach_cursor = len(log)
 
@@ -663,7 +589,7 @@ class GameSession:
             else:
                 # Re-sync from start of match cleanly if cursor was already at end (never silently swap engines!)
                 await self.coach.close()
-                self.coach = create_seat_engine(self.coach_engine_id, player_id=human_seat, game_mode=self.config.mode)
+                self.coach = create_seat_engine(self.coach_engine_id, player_id=human_seat, game_mode=self._ai_game_mode)
                 full_evs = [mask_event_for_player(ev, human_seat) for ev in log]
                 decision = await self.coach.feed_events(full_evs, need_action=True, obs=human_obs)
                 used_engine_id = self.coach.engine_id
@@ -673,7 +599,7 @@ class GameSession:
 
         if decision is None or not decision.candidates:
             # Explicit fallback — NEVER mislabel builtin advice under Mortal/Akochan's name!
-            fb = create_seat_engine("balanced", player_id=human_seat, game_mode=self.config.mode)
+            fb = create_seat_engine("balanced", player_id=human_seat, game_mode=self._ai_game_mode)
             decision = await fb.feed_events([], need_action=True, obs=human_obs)
             used_engine_id = "balanced"
             used_engine_name = f"{self.coach.name}（此局面由内置兜底）"
@@ -682,9 +608,9 @@ class GameSession:
             return None
 
         my_hand = list(self.env.hands[human_seat])
-        sh = int(riichienv.calculate_shanten(my_hand)) if len(my_hand) % 3 == 1 else 0
+        sh = int(riichi_engine.calculate_shanten(my_hand)) if len(my_hand) % 3 == 1 else 0
         if len(my_hand) % 3 == 2:
-            sh = min(int(riichienv.calculate_shanten(my_hand[:i] + my_hand[i + 1 :])) for i in range(len(my_hand)))
+            sh = min(int(riichi_engine.calculate_shanten(my_hand[:i] + my_hand[i + 1 :])) for i in range(len(my_hand)))
 
         best_cand = decision.candidates[0] if decision.candidates else None
         advice = CoachAdvice(
@@ -718,10 +644,10 @@ class GameSession:
                     await self.coach.close()
                 self.coach_engine_id = engine_id
                 try:
-                    self.coach = create_seat_engine(engine_id, player_id=self.config.human_seat, game_mode=self.config.mode)
+                    self.coach = create_seat_engine(engine_id, player_id=self.config.human_seat, game_mode=self._ai_game_mode)
                 except Exception:
                     self.coach_engine_id = "balanced"
-                    self.coach = create_seat_engine("balanced", player_id=self.config.human_seat, game_mode=self.config.mode)
+                    self.coach = create_seat_engine("balanced", player_id=self.config.human_seat, game_mode=self._ai_game_mode)
                 # Reset cursor so new coach replays current kyoku/game events from scratch cleanly
                 self.coach_cursor = 0
                 self.current_coach_advice = None
@@ -801,235 +727,121 @@ class GameSession:
 
     def _capture_round_end(
         self,
-        pre_hands: list[list[int]],
-        pre_melds: list[list[Any]],
-        pre_kyoku_label: str,
-        pre_scores: list[int],
-        pre_ctx: dict[str, Any],
+        pre_riichi_declared: list[bool],
         end_idx: int,
-        new_events: list[dict[str, Any]],
     ) -> None:
-        """Build rich Chinese RoundSummary (with exact han/fu/yaku/points via HandEvaluator) and freeze snapshot."""
+        """Build rich Chinese RoundSummary directly from Rust engine's structured RoundResult."""
         self._sync_rivers_from_log(up_to=end_idx)
 
-        horas = [e for e in new_events if e.get("type") == "hora"]
-        ryukyokus = [e for e in new_events if e.get("type") == "ryukyoku"]
+        raw_rr = self.env.last_round_result_json()
+        rr: dict[str, Any] = json.loads(raw_rr) if raw_rr else {}
 
-        last_ev_before_win = None
-        last_dahai_pai = ""
-        for ev in reversed(self.env.mjai_log[:end_idx]):
-            if ev.get("type") in ("dahai", "kakan", "ankan", "tsumo"):
-                last_ev_before_win = ev
-                last_dahai_pai = ev.get("pai", "")
-                break
+        wind_map = {0: "E", 1: "S", 2: "W", 3: "N"}
+        rr_rw_str = wind_map.get(int(rr.get("round_wind", 0)), "E")
+        rr_knum = int(rr.get("kyoku_idx", 0)) + 1
+        rr_oya = int(rr.get("oya", 0))
+        rr_honba = int(rr.get("honba", 0))
+        rr_rsticks = int(rr.get("riichi_sticks", 0))
+        kyoku_label = format_kyoku_label(rr_rw_str, rr_knum)
+        kind = str(rr.get("kind", "ryukyoku"))
+        raw_reason = str(rr.get("reason", ""))
+        reason = RYUKYOKU_REASON_ZH.get(raw_reason, raw_reason) if kind == "ryukyoku" else ""
 
-        pre_oya: int = pre_ctx["oya"]
-        pre_rw_int: int = pre_ctx["round_wind_int"]
-        pre_rw_str: str = pre_ctx["round_wind_str"]
-        pre_honba: int = pre_ctx["honba"]
-        pre_rsticks: int = pre_ctx["riichi_sticks"]
-        pre_dora_tids: list[int] = pre_ctx["dora_tids"]
-        pre_dora_strs = [tid_to_mjai(t) for t in pre_dora_tids]
-        pre_riichi_flags: list[bool] = pre_ctx["riichi_declared"]
-        pre_is_rinshan: bool = pre_ctx["is_rinshan"]
-        pre_remaining: int = pre_ctx["remaining"]
+        start_scores = [int(x) for x in rr.get("start_scores", self.kyoku_start_scores)]
+        riichi_spent = [int(x) for x in rr.get("riichi_spent", self.kyoku_riichi_spent)]
+        deltas = [int(x) for x in rr.get("deltas", [0, 0, 0, 0])]
+        scores_after = [int(x) for x in rr.get("scores_after", list(self.env.scores()))]
+        net_deltas = [scores_after[i] - start_scores[i] for i in range(4)]
+        tenpai_seats = [int(s) for s in rr.get("tenpai_seats", [])]
+        wall_hash = str(rr.get("wall_hash", ""))
+        kiriage = self.config.rule_preset == "mleague"
 
-        deltas = [0, 0, 0, 0]
         winners: list[WinnerDetail] = []
-        tenpai_seats: list[int] = []
-        reason = ""
-        kind = "hora" if horas else "ryukyoku"
+        dora_inds_for_snap: list[str] = []
+        for w in rr.get("winners", []):
+            seat = int(w["seat"])
+            is_oya = bool(w["is_oya"])
+            is_tsumo = bool(w["is_tsumo"])
+            from_seat = int(w["from_seat"])
+            w_tile = tid_to_mjai(int(w["winning_tile"]))
+            hand_strs = sorted([tid_to_mjai(int(t)) for t in w["hand"]], key=tile_sort_key)
+            sc = w["score"]
+            han = int(sc["han"])
+            fu = int(sc["fu"])
+            yakuman = bool(sc["yakuman"])
+            tsumo_ko = int(sc["tsumo_agari_ko"]) if is_tsumo else 0
+            tsumo_oya = int(sc["tsumo_agari_oya"]) if is_tsumo else 0
+            base_points = int(sc["base_points"])
+            pts = int(w["total_points"])
 
-        if horas:
-            win_results = self.env.win_results or {}
-            for h_ev in horas:
-                ev_deltas = h_ev.get("deltas") or [0, 0, 0, 0]
-                for i in range(4):
-                    deltas[i] += int(ev_deltas[i])
-                actor = int(h_ev["actor"])
-                target = int(h_ev.get("target", actor))
-                is_tsumo = bool(h_ev.get("tsumo", actor == target))
-                ura = list(h_ev.get("ura_markers") or [])
-                is_oya = (actor == pre_oya)
-                p_wind_int = (actor - pre_oya) % 4
-                p_wind_str = SEAT_WINDS[p_wind_int]
-                is_riichi = bool(pre_riichi_flags[actor])
+            if is_tsumo:
+                score_text = f"{tsumo_ko}点 ALL" if is_oya else f"{tsumo_ko} / {tsumo_oya}点"
+            else:
+                score_text = f"{base_points}点"
 
-                hand_strs = sorted([tid_to_mjai(t) for t in pre_hands[actor]], key=tile_sort_key)
-                w_tile = last_dahai_pai
-                win_tid: Optional[int] = None
-                if is_tsumo and pre_hands[actor]:
-                    for ev in reversed(self.env.mjai_log[:end_idx]):
-                        if ev.get("type") == "tsumo" and ev.get("actor") == actor:
-                            w_tile = ev.get("pai", w_tile)
-                            break
-                    if pre_ctx.get("drawn_tile") is not None:
-                        win_tid = int(pre_ctx["drawn_tile"])
-                    if w_tile in hand_strs:
-                        hand_strs.remove(w_tile)
-                else:
-                    ld = pre_ctx.get("last_discard")
-                    if ld is not None:
-                        win_tid = int(ld[1]) if isinstance(ld, (tuple, list)) else int(ld)
-
-                if win_tid is None and w_tile:
-                    try:
-                        win_tid = int(convert.mjai_to_tid(w_tile))
-                    except Exception:
-                        win_tid = None
-
-                # Evaluate exact han / fu / yaku / base points using HandEvaluator
-                wr = win_results.get(actor) if isinstance(win_results, dict) else None
-                if wr is None and win_tid is not None:
-                    is_ippatsu, is_dbl_riichi = _infer_ippatsu_and_double_riichi(
-                        self.env.mjai_log[:end_idx], actor
-                    ) if is_riichi else (False, False)
-                    is_chankan = (not is_tsumo) and (last_ev_before_win is not None and last_ev_before_win.get("type") == "kakan")
-                    is_haitei = is_tsumo and pre_remaining == 0 and not pre_is_rinshan
-                    is_houtei = (not is_tsumo) and pre_remaining == 0 and not is_chankan
-                    wr = _evaluate_winner_hand(
-                        hand_tids=pre_hands[actor],
-                        melds_raw=pre_melds[actor],
-                        win_tid=win_tid,
-                        dora_tids=pre_dora_tids,
-                        ura_markers=ura if is_riichi else [],
-                        is_tsumo=is_tsumo,
-                        is_riichi=is_riichi,
-                        is_ippatsu=is_ippatsu,
-                        is_double_riichi=is_dbl_riichi,
-                        is_haitei=is_haitei,
-                        is_houtei=is_houtei,
-                        is_rinshan=is_tsumo and pre_is_rinshan,
-                        is_chankan=is_chankan,
-                        player_wind=p_wind_int,
-                        round_wind=pre_rw_int,
-                        honba=pre_honba,
-                        riichi_sticks=pre_rsticks,
-                    )
-
-                han = int(getattr(wr, "han", 0)) if wr else 0
-                fu = int(getattr(wr, "fu", 0)) if wr else 0
-                yakuman = bool(getattr(wr, "yakuman", False)) if wr else False
-                pts = int(ev_deltas[actor])
-
-                tsumo_ko = 0
-                tsumo_oya = 0
-                base_points = 0
-                score_text = ""
-                if wr:
-                    if is_tsumo:
-                        tsumo_ko = int(getattr(wr, "tsumo_agari_ko", 0))
-                        if is_oya:
-                            tsumo_oya = tsumo_ko
-                            base_points = tsumo_ko * 3
-                            score_text = f"{tsumo_ko}点 ALL"
-                        else:
-                            tsumo_oya = int(getattr(wr, "tsumo_agari_oya", 0))
-                            base_points = tsumo_ko * 2 + tsumo_oya
-                            score_text = f"{tsumo_ko} / {tsumo_oya}点"
-                    else:
-                        base_points = int(getattr(wr, "ron_agari", 0))
-                        score_text = f"{base_points}点"
-                else:
-                    base_points = max(0, pts - pre_honba * 300 - pre_rsticks * 1000)
-                    score_text = f"{base_points}点"
-
-                tier_label = _calc_tier_label(han, fu, yakuman)
-                meld_items = [
-                    MeldItem(
-                        type=_meld_type_str(m.meld_type),
-                        tiles=[tid_to_mjai(t) for t in m.tiles],
-                        called_tile=tid_to_mjai(m.called_tile) if m.called_tile is not None else None,
-                        from_who=m.from_who,
-                        opened=bool(m.opened),
-                    )
-                    for m in pre_melds[actor]
-                ]
-                is_open_hand = any(m.opened for m in meld_items)
-                all_win_tiles = list(hand_strs) + ([w_tile] if w_tile else [])
-                for mi in meld_items:
-                    all_win_tiles.extend(mi.tiles)
-
-                yaku_items: list[dict[str, Any]] = []
-                if wr and getattr(wr, "yaku", None):
-                    yaku_items = build_yaku_breakdown(
-                        yaku_ids=[int(y) for y in wr.yaku],
-                        all_tiles_mjai=all_win_tiles,
-                        dora_indicators=pre_dora_strs,
-                        ura_indicators=ura if is_riichi else [],
-                        is_open=is_open_hand,
-                    )
-
-                winners.append(
-                    WinnerDetail(
-                        seat=actor,
-                        name=self.player_names[actor],
-                        is_oya=is_oya,
-                        is_tsumo=is_tsumo,
-                        from_seat=target,
-                        winning_tile=w_tile,
-                        hand=hand_strs,
-                        melds=meld_items,
-                        han=han,
-                        fu=fu,
-                        points=pts,
-                        base_points=base_points,
-                        tsumo_ko=tsumo_ko,
-                        tsumo_oya=tsumo_oya,
-                        score_text=score_text,
-                        tier_label=tier_label,
-                        yaku=yaku_items,
-                        yakuman=yakuman,
-                        dora_indicators=pre_dora_strs,
-                        ura_dora_indicators=ura if is_riichi else [],
-                        honba=pre_honba,
-                        riichi_sticks=pre_rsticks,
-                        is_riichi=is_riichi,
-                        round_wind=pre_rw_str,
-                        seat_wind=p_wind_str,
-                    )
+            tier_label = _calc_tier_label(han, fu, yakuman, kiriage=kiriage)
+            meld_items = [
+                MeldItem(
+                    type=_meld_type_str(m["meld_type"]),
+                    tiles=[tid_to_mjai(int(t)) for t in m["tiles"]],
+                    called_tile=tid_to_mjai(int(m["called_tile"])) if m.get("called_tile") is not None else None,
+                    from_who=m.get("from_who"),
+                    opened=bool(m["opened"]),
                 )
-        elif ryukyokus:
-            r_ev = ryukyokus[0]
-            deltas = [int(x) for x in (r_ev.get("deltas") or [0, 0, 0, 0])]
-            raw_reason = str(r_ev.get("reason", "exhaustive_draw"))
-            reason = RYUKYOKU_REASON_ZH.get(raw_reason, "流局")
-            for p in range(4):
-                if deltas[p] > 0:
-                    tenpai_seats.append(p)
-                elif len(pre_hands[p]) % 3 == 1:
-                    try:
-                        if riichienv.calculate_shanten(pre_hands[p]) == 0:
-                            tenpai_seats.append(p)
-                    except Exception:
-                        pass
-            tenpai_seats = sorted(set(tenpai_seats))
+                for m in w.get("melds", [])
+            ]
+            dora_strs = [tid_to_mjai(int(t)) for t in w.get("dora_indicators", [])]
+            ura_strs = [tid_to_mjai(int(t)) for t in w.get("ura_dora_indicators", [])]
+            if dora_strs and not dora_inds_for_snap:
+                dora_inds_for_snap = dora_strs
+            yaku_items = [
+                {"name": item["name"], "han": int(item["han"]), "is_dora": bool(item["is_dora"])}
+                for item in sc.get("yaku_items", [])
+            ]
 
-        scores_after = [pre_scores[i] + deltas[i] for i in range(4)]
-        # Also read exact post-round scores from next start_kyoku or env.scores()
-        if self.env.done():
-            scores_after = list(self.env.scores())
-        else:
-            for e in new_events:
-                if e.get("type") == "start_kyoku" and e.get("scores"):
-                    scores_after = [int(x) for x in e["scores"]]
-                    break
+            winners.append(
+                WinnerDetail(
+                    seat=seat,
+                    name=self.player_names[seat],
+                    is_oya=is_oya,
+                    is_tsumo=is_tsumo,
+                    from_seat=from_seat,
+                    winning_tile=w_tile,
+                    hand=hand_strs,
+                    melds=meld_items,
+                    han=han,
+                    fu=fu,
+                    points=pts,
+                    base_points=base_points,
+                    tsumo_ko=tsumo_ko,
+                    tsumo_oya=tsumo_oya,
+                    score_text=score_text,
+                    tier_label=tier_label,
+                    yaku=yaku_items,
+                    yakuman=yakuman,
+                    dora_indicators=dora_strs,
+                    ura_dora_indicators=ura_strs,
+                    honba=rr_honba,
+                    riichi_sticks=rr_rsticks,
+                    is_riichi=bool(w.get("is_riichi", False)),
+                    round_wind=rr_rw_str,
+                    seat_wind=SEAT_WINDS[int(w.get("seat_wind", (seat - rr_oya) % 4))],
+                )
+            )
 
+        all_hands_tids: list[list[int]] = [[int(t) for t in h] for h in rr.get("all_hands", [[], [], [], []])]
+        all_melds_raw: list[list[dict[str, Any]]] = rr.get("all_melds", [[], [], [], []])
         all_hands = [
-            sorted([tid_to_mjai(t) for t in pre_hands[p]], key=tile_sort_key)
+            sorted([tid_to_mjai(t) for t in all_hands_tids[p]], key=tile_sort_key)
             for p in range(4)
         ]
-
-        start_scores = list(self.kyoku_start_scores)
-        riichi_spent = list(self.kyoku_riichi_spent)
-        net_deltas = [scores_after[i] - start_scores[i] for i in range(4)]
 
         self.round_summary = RoundSummary(
             kind=kind,  # type: ignore[arg-type]
             reason=reason,
-            kyoku_label=pre_kyoku_label,
-            honba=pre_honba,
-            kyotaku_total=pre_rsticks * 1000,
+            kyoku_label=kyoku_label,
+            honba=rr_honba,
+            kyotaku_total=rr_rsticks * 1000,
             start_scores=start_scores,
             riichi_spent=riichi_spent,
             deltas=deltas,
@@ -1038,36 +850,52 @@ class GameSession:
             winners=winners,
             tenpai_seats=tenpai_seats,
             all_hands=all_hands,
+            wall_hash=wall_hash,
         )
 
-        # Build frozen state reflecting end of that round with all hands visible
         self.status = "round_end"
-        # Temporarily build snapshot using pre-round hands & melds
-        frozen = self._build_table_state_from_snapshot(pre_hands, pre_melds, pre_kyoku_label, scores_after)
-        self.frozen_state = frozen
-        # Advance river parser past next start_kyoku only when user clicks continue_next_round!
+        self.frozen_state = self._build_table_state_from_snapshot(
+            hands_tids=all_hands_tids,
+            melds_raw=all_melds_raw,
+            rw=rr_rw_str,
+            knum=rr_knum,
+            kyoku_label=kyoku_label,
+            honba=rr_honba,
+            rsticks=rr_rsticks,
+            oya=rr_oya,
+            dora_inds=dora_inds_for_snap or [tid_to_mjai(t) for t in self.env.dora_indicators],
+            riichi_flags=pre_riichi_declared,
+            scores_after=scores_after,
+            wall_hash=wall_hash,
+        )
         if self.env.done():
             self._save_replay()
 
     def _build_table_state_from_snapshot(
         self,
         hands_tids: list[list[int]],
-        melds_raw: list[list[Any]],
+        melds_raw: list[list[dict[str, Any]]],
+        rw: str,
+        knum: int,
         kyoku_label: str,
+        honba: int,
+        rsticks: int,
+        oya: int,
+        dora_inds: list[str],
+        riichi_flags: list[bool],
         scores_after: list[int],
+        wall_hash: str,
     ) -> TableState:
-        rw, knum, honba, rsticks, oya = self._current_round_meta()
-        dora_inds = [tid_to_mjai(t) for t in self.env.dora_indicators]
         players: list[SeatView] = []
         for seat in range(4):
             pairs = sorted([(tid, tid_to_mjai(tid)) for tid in hands_tids[seat]], key=lambda x: tile_sort_key(x[1]))
             meld_items = [
                 MeldItem(
-                    type=_meld_type_str(m.meld_type),
-                    tiles=[tid_to_mjai(t) for t in m.tiles],
-                    called_tile=tid_to_mjai(m.called_tile) if m.called_tile is not None else None,
-                    from_who=m.from_who,
-                    opened=bool(m.opened),
+                    type=_meld_type_str(m["meld_type"]),
+                    tiles=[tid_to_mjai(int(t)) for t in m["tiles"]],
+                    called_tile=tid_to_mjai(int(m["called_tile"])) if m.get("called_tile") is not None else None,
+                    from_who=m.get("from_who"),
+                    opened=bool(m["opened"]),
                 )
                 for m in melds_raw[seat]
             ]
@@ -1079,7 +907,7 @@ class GameSession:
                     wind=SEAT_WINDS[(seat - oya) % 4],
                     score=scores_after[seat],
                     is_oya=(seat == oya),
-                    is_riichi=bool(self.env.riichi_declared[seat]),
+                    is_riichi=bool(riichi_flags[seat]),
                     hand_count=len(pairs),
                     hand=[TileItem(tid=tid, pai=p, is_red=is_red_five(p)) for tid, p in pairs],
                     drawn_tile=None,
@@ -1091,6 +919,8 @@ class GameSession:
             game_id=self.game_id,
             status="round_end",
             mode=self.config.mode,
+            rule_preset=self.config.rule_preset,
+            wall_hash=wall_hash,
             step_id=self.step_id,
             round_wind=rw,
             kyoku_number=knum,
@@ -1122,20 +952,21 @@ class GameSession:
         if self.replay_saved:
             return self.game_id
         self.replay_saved = True
-        kyoku_count = sum(1 for e in self.env.mjai_log if e.get("type") == "start_kyoku")
+        kyoku_count = sum(1 for e in self._mjai_log if e.get("type") == "start_kyoku")
         scores = list(self.env.scores())
-        ranks = list(self.env.ranks()) if self.env.done() else [1, 2, 3, 4]
+        ranks = [int(r) for r in self.env.ranks()] if self.env.done() else [1, 2, 3, 4]
         payload = {
             "replay_id": self.game_id,
             "created_at": self.created_at,
             "mode": self.config.mode,
+            "rule_preset": self.config.rule_preset,
             "human_seat": self.config.human_seat,
             "names": self.player_names,
             "seat_engines": self.config.seat_engines,
             "final_scores": scores,
             "ranks": ranks,
             "kyoku_count": kyoku_count,
-            "events": self.env.mjai_log,
+            "events": self._mjai_log,
         }
         out_path = REPLAYS_DIR / f"{self.game_id}.json"
         out_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -1143,9 +974,8 @@ class GameSession:
 
     async def save_replay_now(self) -> str:
         """Allow saving an in-progress match for immediate review if desired."""
-        kyoku_count = sum(1 for e in self.env.mjai_log if e.get("type") == "start_kyoku")
+        kyoku_count = sum(1 for e in self._mjai_log if e.get("type") == "start_kyoku")
         scores = list(self.env.scores())
-        # Compute provisional ranks from scores
         order = sorted(range(4), key=lambda p: (-scores[p], p))
         ranks = [0, 0, 0, 0]
         for r, p in enumerate(order, start=1):
@@ -1154,57 +984,37 @@ class GameSession:
             "replay_id": self.game_id,
             "created_at": self.created_at,
             "mode": self.config.mode,
+            "rule_preset": self.config.rule_preset,
             "human_seat": self.config.human_seat,
             "names": self.player_names,
             "seat_engines": self.config.seat_engines,
             "final_scores": scores,
             "ranks": ranks,
             "kyoku_count": kyoku_count,
-            "events": self.env.mjai_log,
+            "events": self._mjai_log,
         }
         out_path = REPLAYS_DIR / f"{self.game_id}.json"
         out_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         return self.game_id
 
     async def _step_env(self, actions: dict[int, Any]) -> None:
-        prev_len = len(self.env.mjai_log)
-        pre_hands = [list(h) for h in self.env.hands]
-        pre_melds = [list(m) for m in self.env.melds]
-        rw, knum, pre_honba, pre_rsticks, pre_oya = self._current_round_meta()
-        pre_kyoku_label = format_kyoku_label(rw, knum)
-        pre_scores = list(self.env.scores())
-        pre_ctx = {
-            "oya": pre_oya,
-            "round_wind_int": int(self.env.round_wind),
-            "round_wind_str": rw,
-            "honba": pre_honba,
-            "riichi_sticks": pre_rsticks,
-            "dora_tids": list(self.env.dora_indicators),
-            "riichi_declared": [bool(x) for x in self.env.riichi_declared],
-            "is_rinshan": bool(self.env.is_rinshan_flag),
-            "remaining": max(0, len(self.env.wall) - 14),
-            "drawn_tile": self.env.drawn_tile,
-            "last_discard": self.env.last_discard,
-        }
+        prev_len = len(self._mjai_log)
+        pre_riichi_declared = [bool(x) for x in self.env.riichi_declared]
 
         self.obs_dict = self.env.step(actions)
+        self._sync_mjai_log()
         self.step_id += 1
         self.current_coach_advice = None
         self._coach_cache.clear()
         self._last_step_was_call = False
 
-        new_events = self.env.mjai_log[prev_len:]
+        new_events = self._mjai_log[prev_len:]
         end_kyoku_offset = next((i for i, e in enumerate(new_events) if e.get("type") == "end_kyoku"), None)
 
         if end_kyoku_offset is not None:
             self._capture_round_end(
-                pre_hands=pre_hands,
-                pre_melds=pre_melds,
-                pre_kyoku_label=pre_kyoku_label,
-                pre_scores=pre_scores,
-                pre_ctx=pre_ctx,
+                pre_riichi_declared=pre_riichi_declared,
                 end_idx=prev_len + end_kyoku_offset + 1,
-                new_events=new_events,
             )
             # Clear auto_tsumogiri on round end (standard Tenhou behavior!)
             self.tenhou_toggles["auto_tsumogiri"] = False
