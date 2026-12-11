@@ -11,10 +11,19 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.engines.mortal_engine import discover_mortal_models, download_mortal_model
-from backend.engines.registry import list_engines
-from backend.game_manager import GameManager
+from backend.engines.registry import create_seat_engine, list_engines
+from backend.game_manager import GameManager, mask_event_for_player
+from backend.llm_protocol import build_rdmp_packet
 from backend.models import GameConfig
 from backend.reviewer import delete_replay, import_mjai_jsonl, list_replays, load_replay_raw, reconstruct_replay_frames, run_ai_review
+from backend.stats import compute_career_stats
+from backend.training import (
+    generate_chinitsu_problem,
+    generate_nanikiru_problem,
+    generate_score_problem,
+    grade_chinitsu_answer,
+    grade_nanikiru_answer,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -146,6 +155,14 @@ async def save_replay(game_id: str) -> dict[str, Any]:
     return {"replay_id": replay_id}
 
 
+@app.get("/api/games/{game_id}/llm-packet")
+async def get_live_llm_packet(game_id: str) -> dict[str, Any]:
+    session = game_manager.get(game_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="对局不存在")
+    return await session.build_llm_packet()
+
+
 @app.websocket("/ws/games/{game_id}")
 async def game_ws(websocket: WebSocket, game_id: str) -> None:
     session = game_manager.get(game_id)
@@ -232,6 +249,162 @@ async def analyze_replay(replay_id: str, req: ReviewRequest) -> dict[str, Any]:
         return report.model_dump()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI 复盘分析失败: {e}")
+
+
+class ReplayLlmPacketRequest(BaseModel):
+    frame_index: int
+    player_id: int = 0
+    engine_id: str = "mortal"
+    engine_name: Optional[str] = None
+    candidates: Optional[list[dict[str, Any]]] = None
+    actual_label: Optional[str] = None
+    actual_action_key: Optional[str] = None
+    severity: Optional[str] = None
+
+
+@app.post("/api/replays/{replay_id}/llm-packet")
+async def get_replay_llm_packet(replay_id: str, req: ReplayLlmPacketRequest) -> dict[str, Any]:
+    raw = load_replay_raw(replay_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="牌谱不存在")
+    reconstructed = reconstruct_replay_frames(raw)
+    frames = reconstructed.get("frames") or []
+    if not (0 <= req.frame_index < len(frames)):
+        raise HTTPException(status_code=400, detail="帧索引越界")
+    frame = frames[req.frame_index]
+    cands = req.candidates
+    eng_name = req.engine_name or req.engine_id
+
+    # If review candidates weren't supplied, evaluate this exact single frame on-the-fly with Mortal/engine!
+    if not cands:
+        ev_idx = int(frame["event_index"])
+        events = raw.get("events") or []
+        ai = create_seat_engine(req.engine_id, player_id=req.player_id, game_mode=raw.get("mode", "4p-red-east"))
+        eng_name = ai.name
+        try:
+            # Feed events up to frame (if frame itself is player's dahai, feed strictly before it)
+            end_i = ev_idx if (events[ev_idx].get("type") == "dahai" and int(events[ev_idx].get("actor", -1)) == req.player_id) else ev_idx + 1
+            masked = [mask_event_for_player(e, req.player_id) for e in events[:end_i]]
+            dec = await ai.feed_events(masked, need_action=True, obs=None)
+            if dec and dec.candidates:
+                cands = [c.model_dump() for c in dec.candidates]
+        finally:
+            await ai.close()
+
+    return build_rdmp_packet(
+        mode=str(raw.get("mode", "4p-red-east")),
+        rule_preset=str(raw.get("rule_preset", "tenhou")),
+        kyoku_label=str(frame["kyoku_label"]),
+        round_wind=str(frame["round_wind"]),
+        honba=int(frame["honba"]),
+        riichi_sticks=int(frame["riichi_sticks"]),
+        oya=int(frame["oya"]),
+        remaining_tiles=int(frame["remaining_tiles"]),
+        dora_indicators=list(frame["dora_indicators"]),
+        players=list(frame["players"]),
+        actor_seat=req.player_id,
+        engine_name=eng_name,
+        candidates=cands or [],
+        actual_choice_label=req.actual_label,
+        actual_choice_key=req.actual_action_key,
+        severity=req.severity,
+        source_label=f"牌谱复盘({replay_id})",
+        turn_in_kyoku=int(frame.get("turn_in_kyoku", 1)),
+    )
+
+
+class TakeoverRequest(BaseModel):
+    event_index: int
+    human_seat: int = 0
+    coach_engine: str = "mortal"
+    coach_mode: str = "live"
+    opponent_engine: str = "mortal"
+    ai_delay_ms: int = 260
+
+
+@app.post("/api/replays/{replay_id}/takeover")
+async def takeover_replay(replay_id: str, req: TakeoverRequest) -> dict[str, Any]:
+    raw = load_replay_raw(replay_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="牌谱不存在")
+    try:
+        session = await game_manager.create_takeover_game(
+            replay_raw=raw,
+            event_index=req.event_index,
+            human_seat=req.human_seat,
+            coach_engine=req.coach_engine,
+            coach_mode=req.coach_mode,
+            opponent_engine=req.opponent_engine,
+            ai_delay_ms=req.ai_delay_ms,
+        )
+        return {"game_id": session.game_id, "state": session.get_state().model_dump()}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"局面接管失败: {e}")
+
+
+# === Training Dojo & Career Stats APIs ===
+
+class NanikiruCreateRequest(BaseModel):
+    engine_id: str = "mortal"
+    difficulty: str = "normal"
+
+
+class NanikiruAnswerRequest(BaseModel):
+    action_key: str
+
+
+@app.post("/api/training/nanikiru")
+async def create_nanikiru(req: NanikiruCreateRequest) -> dict[str, Any]:
+    try:
+        return await generate_nanikiru_problem(engine_id=req.engine_id, difficulty=req.difficulty)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"生成何切题失败: {e}")
+
+
+@app.post("/api/training/nanikiru/{problem_id}/answer")
+async def answer_nanikiru(problem_id: str, req: NanikiruAnswerRequest) -> dict[str, Any]:
+    try:
+        return grade_nanikiru_answer(problem_id, req.action_key)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+class ChinitsuCreateRequest(BaseModel):
+    difficulty: str = "normal"
+
+
+class ChinitsuAnswerRequest(BaseModel):
+    selected_tiles: list[str]
+
+
+@app.post("/api/training/chinitsu")
+async def create_chinitsu(req: ChinitsuCreateRequest) -> dict[str, Any]:
+    return generate_chinitsu_problem(difficulty=req.difficulty)
+
+
+@app.post("/api/training/chinitsu/{problem_id}/answer")
+async def answer_chinitsu(problem_id: str, req: ChinitsuAnswerRequest) -> dict[str, Any]:
+    try:
+        return grade_chinitsu_answer(problem_id, req.selected_tiles)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+class ScoreQuizCreateRequest(BaseModel):
+    rule_preset: str = "tenhou"
+
+
+@app.post("/api/training/score")
+async def create_score_quiz(req: ScoreQuizCreateRequest) -> dict[str, Any]:
+    try:
+        return generate_score_problem(rule_preset=req.rule_preset)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"生成番符题失败: {e}")
+
+
+@app.get("/api/stats")
+async def get_career_stats() -> dict[str, Any]:
+    return compute_career_stats()
 
 
 # Serve built React app in production mode

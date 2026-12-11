@@ -1,5 +1,5 @@
 import React from 'react';
-import { Brain, Eye, EyeOff, History, Sparkles } from 'lucide-react';
+import { Brain, Eye, EyeOff, History, MessageSquareText, Sparkles } from 'lucide-react';
 import type { CoachAdvice, EngineInfo, TableState } from '../types';
 import { TileSvg } from './TileSvg';
 
@@ -8,9 +8,11 @@ interface CoachPanelProps {
   engines: EngineInfo[];
   peekedAdvice: CoachAdvice | null;
   peeking: boolean;
+  exportingLlm?: boolean;
   onChangeCoachEngine: (engineId: string) => void;
   onChangeCoachMode: (mode: 'off' | 'peek' | 'live') => void;
   onPeek: () => void;
+  onExportLlm: () => void;
   onSaveAndReview: () => void;
 }
 
@@ -19,9 +21,11 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   engines,
   peekedAdvice,
   peeking,
+  exportingLlm = false,
   onChangeCoachEngine,
   onChangeCoachMode,
   onPeek,
+  onExportLlm,
   onSaveAndReview,
 }) => {
   const availableEngines = engines.filter((e) => e.available);
@@ -217,8 +221,18 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         )}
       </div>
 
-      {/* Footer: Save Current Game for Review */}
-      <div className="p-3 border-t border-white/10 bg-black/25">
+      {/* Footer: LLM RDMP Export + Save Current Game for Review */}
+      <div className="p-3 border-t border-white/10 bg-black/25 space-y-2">
+        <button
+          type="button"
+          disabled={!state || exportingLlm}
+          onClick={onExportLlm}
+          className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 shadow cursor-pointer"
+          title="将当前局面 + Rust 精确牌效安全度 + Mortal Q值打包成 RDMP 协议，一键发给 Claude / GPT / DeepSeek 解读"
+        >
+          <MessageSquareText className="w-3.5 h-3.5" />
+          {exportingLlm ? '正在打包局面协议…' : '复制局面给 LLM 解读 (RDMP)'}
+        </button>
         <button
           type="button"
           disabled={!state}

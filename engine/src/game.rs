@@ -297,6 +297,37 @@ impl GameEngine {
         self.build_observations()
     }
 
+    /// Start directly at a specific kyoku state using a reconstructed 136-tile wall
+    /// (powers Replay "What-If" Takeover from any frame!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reset_custom_kyoku(
+        &mut self,
+        wall: Wall,
+        round_wind: u8,
+        kyoku_idx: u8,
+        oya: u8,
+        honba: u32,
+        riichi_sticks: u32,
+        scores: [i32; 4],
+    ) -> BTreeMap<usize, Observation> {
+        for seat in 0..4 {
+            self.players[seat] = PlayerState::new(scores[seat]);
+        }
+        self.round_seq = (round_wind % 4) * 4 + (kyoku_idx % 4);
+        // Align first_dealer so that `(first_dealer + round_seq) % 4 == oya % 4`
+        self.first_dealer = ((oya % 4) + 4 - (self.round_seq % 4)) % 4;
+        self.kyoku_counter = 0;
+        self.honba = honba;
+        self.riichi_sticks = riichi_sticks;
+        self.mjai_log.clear();
+        self.last_round_result = None;
+        self.preset_walls.clear();
+        self.preset_walls.push_back(wall);
+        self.log_event(ev_start_game);
+        self.start_kyoku();
+        self.build_observations()
+    }
+
     #[inline]
     pub fn done(&self) -> bool {
         self.phase == Phase::GameOver

@@ -281,3 +281,127 @@ export interface ReviewReport {
   rating: number;
   decisions: ReviewDecisionPoint[];
 }
+
+export interface RdmpPacket {
+  schema: string;
+  summary: string;
+  prompt_markdown: string;
+  protocol_json: Record<string, unknown>;
+}
+
+export interface NanikiruOption {
+  action_key: string;
+  type: string;
+  pai?: string | null;
+  label: string;
+  mjai: Record<string, unknown>;
+}
+
+export interface NanikiruProblem {
+  problem_id: string;
+  engine_name: string;
+  difficulty: string;
+  snapshot: {
+    round_wind: string;
+    kyoku_number: number;
+    kyoku_label: string;
+    honba: number;
+    riichi_sticks: number;
+    oya: number;
+    remaining_tiles: number;
+    dora_indicators: string[];
+    dora_tiles: string[];
+    turn_in_kyoku: number;
+    actor_seat: number;
+    players: SeatView[];
+  };
+  options: NanikiruOption[];
+}
+
+export interface NanikiruGrade {
+  problem_id: string;
+  is_match: boolean;
+  severity: 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+  ev_diff: number;
+  actual_action_key: string;
+  actual_label: string;
+  best_action_key: string;
+  best_label: string;
+  candidates: CandidateAdvice[];
+  engine_name: string;
+  rdmp: RdmpPacket;
+}
+
+export interface ChinitsuProblem {
+  problem_id: string;
+  suit: string;
+  suit_label: string;
+  hand: string[];
+  difficulty: string;
+  candidate_tiles: string[];
+}
+
+export interface ChinitsuGrade {
+  problem_id: string;
+  correct: boolean;
+  expected_waits: string[];
+  missed: string[];
+  extra: string[];
+  wait_count: number;
+}
+
+export interface ScoreQuizProblem {
+  problem_id: string;
+  rule_preset: string;
+  is_oya: boolean;
+  is_tsumo: boolean;
+  is_riichi: boolean;
+  round_wind: string;
+  seat_wind: string;
+  honba: number;
+  riichi_sticks: number;
+  hand: string[];
+  winning_tile: string;
+  winning_tile_zh: string;
+  melds: { type: string; tiles: string[]; opened: boolean }[];
+  dora_indicators: string[];
+  ura_dora_indicators: string[];
+  answer: {
+    han: number;
+    fu: number;
+    yakuman: boolean;
+    base_points: number;
+    tsumo_ko: number;
+    tsumo_oya: number;
+    score_text: string;
+    yaku_items: { id: number; name: string; han: number; is_dora: boolean }[];
+  };
+}
+
+export interface CareerStats {
+  total_matches: number;
+  total_kyokus: number;
+  rank_counts: number[];
+  rank_rates: number[];
+  avg_rank: number;
+  top_rate: number;
+  last_avoid_rate: number;
+  win_rate: number;
+  tsumo_share: number;
+  deal_in_rate: number;
+  riichi_rate: number;
+  riichi_win_rate: number;
+  call_rate: number;
+  draw_tenpai_rate: number;
+  avg_win_points: number;
+  avg_deal_in_points: number;
+  advice: string[];
+  recent_matches: {
+    replay_id: string;
+    created_at: string;
+    mode: string;
+    rank: number;
+    score: number;
+    kyoku_count: number;
+  }[];
+}

@@ -1,11 +1,18 @@
 import type {
+  CareerStats,
+  ChinitsuGrade,
+  ChinitsuProblem,
   CoachAdvice,
   EngineInfo,
   GameConfig,
   MortalModelCatalogItem,
+  NanikiruGrade,
+  NanikiruProblem,
+  RdmpPacket,
   ReplayData,
   ReplayMeta,
   ReviewReport,
+  ScoreQuizProblem,
   TableState,
   TenhouToggles,
 } from './types';
@@ -63,6 +70,9 @@ export const api = {
   saveReplayNow: (gameId: string) =>
     jsonFetch<{ replay_id: string }>(`/api/games/${gameId}/save-replay`, { method: 'POST' }),
 
+  getLiveLlmPacket: (gameId: string) =>
+    jsonFetch<RdmpPacket>(`/api/games/${gameId}/llm-packet`),
+
   listReplays: () => jsonFetch<ReplayMeta[]>('/api/replays'),
   getReplay: (replayId: string) => jsonFetch<ReplayData>(`/api/replays/${replayId}`),
   deleteReplay: (replayId: string) =>
@@ -79,6 +89,68 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ engine_id: engineId, player_id: playerId }),
     }),
+  getReplayLlmPacket: (
+    replayId: string,
+    payload: {
+      frame_index: number;
+      player_id: number;
+      engine_id: string;
+      engine_name?: string;
+      candidates?: unknown[];
+      actual_label?: string;
+      actual_action_key?: string;
+      severity?: string;
+    },
+  ) =>
+    jsonFetch<RdmpPacket>(`/api/replays/${encodeURIComponent(replayId)}/llm-packet`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  takeoverReplay: (
+    replayId: string,
+    payload: {
+      event_index: number;
+      human_seat: number;
+      coach_engine?: string;
+      coach_mode?: string;
+      opponent_engine?: string;
+    },
+  ) =>
+    jsonFetch<{ game_id: string; state: TableState }>(
+      `/api/replays/${encodeURIComponent(replayId)}/takeover`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  // Training Dojo & Career Stats
+  createNanikiru: (engineId: string, difficulty: string) =>
+    jsonFetch<NanikiruProblem>('/api/training/nanikiru', {
+      method: 'POST',
+      body: JSON.stringify({ engine_id: engineId, difficulty }),
+    }),
+  answerNanikiru: (problemId: string, actionKey: string) =>
+    jsonFetch<NanikiruGrade>(`/api/training/nanikiru/${encodeURIComponent(problemId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ action_key: actionKey }),
+    }),
+  createChinitsu: (difficulty: string) =>
+    jsonFetch<ChinitsuProblem>('/api/training/chinitsu', {
+      method: 'POST',
+      body: JSON.stringify({ difficulty }),
+    }),
+  answerChinitsu: (problemId: string, selectedTiles: string[]) =>
+    jsonFetch<ChinitsuGrade>(`/api/training/chinitsu/${encodeURIComponent(problemId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ selected_tiles: selectedTiles }),
+    }),
+  createScoreQuiz: (rulePreset: string) =>
+    jsonFetch<ScoreQuizProblem>('/api/training/score', {
+      method: 'POST',
+      body: JSON.stringify({ rule_preset: rulePreset }),
+    }),
+  getCareerStats: () => jsonFetch<CareerStats>('/api/stats'),
 };
 
 export function gameWsUrl(gameId: string): string {

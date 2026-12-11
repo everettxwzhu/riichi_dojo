@@ -1,15 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Brain, Calculator, Cpu, HelpCircle, History, Home, RotateCcw } from 'lucide-react';
+import {
+  ArrowLeft,
+  BarChart3,
+  Brain,
+  Calculator,
+  Cpu,
+  HelpCircle,
+  History,
+  Home,
+  RotateCcw,
+  Target,
+} from 'lucide-react';
 import { api, gameWsUrl } from './api';
 import { CoachPanel } from './components/CoachPanel';
+import { LlmShareModal } from './components/LlmShareModal';
 import { LobbyPage, type StartMatchOptions } from './components/LobbyPage';
 import { MahjongTable } from './components/MahjongTable';
 import { ModelManagerModal } from './components/ModelManagerModal';
 import { ReviewWorkspace } from './components/ReviewWorkspace';
-import type { CoachAdvice, EngineInfo, GameConfig, TableState, TenhouToggles } from './types';
+import { StatsPanel } from './components/StatsPanel';
+import { TrainingDojo } from './components/TrainingDojo';
+import type { CoachAdvice, EngineInfo, GameConfig, RdmpPacket, TableState, TenhouToggles } from './types';
 
 export default function App() {
-  const [view, setView] = useState<'lobby' | 'play' | 'review'>('lobby');
+  const [view, setView] = useState<'lobby' | 'play' | 'training' | 'review' | 'stats'>('lobby');
   const [engines, setEngines] = useState<EngineInfo[]>([]);
   const [gameState, setGameState] = useState<TableState | null>(null);
   const [lastConfig, setLastConfig] = useState<GameConfig | null>(null);
@@ -18,6 +32,8 @@ export default function App() {
   const [scoreQuizEnabled, setScoreQuizEnabled] = useState(true);
   const [peekedAdvice, setPeekedAdvice] = useState<CoachAdvice | null>(null);
   const [peeking, setPeeking] = useState(false);
+  const [liveLlmPacket, setLiveLlmPacket] = useState<RdmpPacket | null>(null);
+  const [exportingLiveLlm, setExportingLiveLlm] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [reviewReplayId, setReviewReplayId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -184,6 +200,40 @@ export default function App() {
     setView('review');
   };
 
+  const handleExportLiveLlm = async () => {
+    if (!gameState) return;
+    setExportingLiveLlm(true);
+    try {
+      const pkt = await api.getLiveLlmPacket(gameState.game_id);
+      setLiveLlmPacket(pkt);
+    } catch (e) {
+      setErrorMsg(`打包 LLM 局面协议失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExportingLiveLlm(false);
+    }
+  };
+
+  const handleTakeoverFromReplay = useCallback(
+    async (replayId: string, eventIndex: number, humanSeat: number) => {
+      setErrorMsg('');
+      const mortal = engines.find((e) => e.available && e.id.startsWith('mortal'))?.id || 'balanced';
+      const res = await api.takeoverReplay(replayId, {
+        event_index: eventIndex,
+        human_seat: humanSeat,
+        coach_engine: mortal,
+        coach_mode: 'live',
+        opponent_engine: mortal,
+      });
+      setShowHelpers(true);
+      setShowCoachDrawer(true);
+      setGameState(res.state);
+      setPeekedAdvice(null);
+      setView('play');
+      connectGameWs(res.game_id);
+    },
+    [engines, connectGameWs],
+  );
+
   const openReview = (replayId?: string) => {
     if (replayId) setReviewReplayId(replayId);
     setView('review');
@@ -315,6 +365,18 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setView('training')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'training'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  <Target className="w-3.5 h-3.5" />
+                  特训道场
+                </button>
+                <button
+                  type="button"
                   onClick={() => setView('review')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
                     view === 'review'
@@ -324,6 +386,18 @@ export default function App() {
                 >
                   <History className="w-3.5 h-3.5" />
                   牌谱复盘
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('stats')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'stats'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  生涯数据
                 </button>
               </nav>
             </div>
@@ -415,17 +489,36 @@ export default function App() {
               engines={engines}
               peekedAdvice={peekedAdvice}
               peeking={peeking}
+              exportingLlm={exportingLiveLlm}
               onChangeCoachEngine={handleChangeCoachEngine}
               onChangeCoachMode={handleChangeCoachMode}
               onPeek={handlePeek}
+              onExportLlm={handleExportLiveLlm}
               onSaveAndReview={handleSaveAndReview}
             />
           )}
         </div>
       )}
 
+      {view === 'training' && <TrainingDojo engines={engines} />}
+
       {view === 'review' && (
-        <ReviewWorkspace engines={engines} initialReplayId={reviewReplayId} />
+        <ReviewWorkspace
+          engines={engines}
+          initialReplayId={reviewReplayId}
+          onTakeover={handleTakeoverFromReplay}
+        />
+      )}
+
+      {view === 'stats' && (
+        <StatsPanel
+          onOpenReview={(rid) => openReview(rid)}
+          onOpenTraining={() => setView('training')}
+        />
+      )}
+
+      {liveLlmPacket && (
+        <LlmShareModal packet={liveLlmPacket} onClose={() => setLiveLlmPacket(null)} />
       )}
 
       {showModels && (

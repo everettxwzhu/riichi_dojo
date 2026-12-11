@@ -14,7 +14,7 @@ use crate::shanten::{
     calculate_shanten as core_shanten, calculate_shanten_with_melds, ukeire_tiles,
 };
 use crate::tile::{Tile34, Tile136, tiles_to_counts34};
-use crate::wall::roll_first_dealer as core_roll_first_dealer;
+use crate::wall::{Mt19937, Wall, roll_first_dealer as core_roll_first_dealer};
 use crate::yaku::WinConditions;
 
 #[pyclass(name = "ActionType", eq, eq_int, frozen, hash)]
@@ -548,6 +548,43 @@ impl PyRiichiEnv {
         Self { engine }
     }
 
+    #[staticmethod]
+    #[pyo3(signature = (wall_tiles, round_wind, kyoku_idx, oya, honba, riichi_sticks, scores, game_mode="4p-red-east", rule=None, seed=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn from_custom_kyoku(
+        wall_tiles: Vec<u8>,
+        round_wind: u8,
+        kyoku_idx: u8,
+        oya: u8,
+        honba: u32,
+        riichi_sticks: u32,
+        scores: Vec<i32>,
+        game_mode: &str,
+        rule: Option<PyRuleConfig>,
+        seed: Option<String>,
+    ) -> PyResult<(Self, HashMap<usize, PyObservation>)> {
+        if wall_tiles.len() != 136 {
+            return Err(PyValueError::new_err("wall_tiles must have length 136"));
+        }
+        if scores.len() != 4 {
+            return Err(PyValueError::new_err("scores must have length 4"));
+        }
+        let raw: [u8; 136] = wall_tiles.try_into().unwrap();
+        let wall = Wall::from_raw_tiles(raw, (1, 1)).map_err(PyValueError::new_err)?;
+        let cfg = rule
+            .map(|r| r.inner)
+            .unwrap_or_else(|| CoreRuleConfig::tenhou(game_mode));
+        let seed_str = seed.unwrap_or_else(|| "takeover".to_string());
+        let mut engine = GameEngine::new_with_first_dealer(cfg, seed_str, oya % 4, Vec::new());
+        let sc: [i32; 4] = [scores[0], scores[1], scores[2], scores[3]];
+        let obs = engine
+            .reset_custom_kyoku(wall, round_wind, kyoku_idx, oya, honba, riichi_sticks, sc)
+            .into_iter()
+            .map(|(k, inner)| (k, PyObservation { inner }))
+            .collect();
+        Ok((Self { engine }, obs))
+    }
+
     fn reset(&mut self) -> HashMap<usize, PyObservation> {
         self.engine
             .reset()
@@ -889,6 +926,178 @@ fn evaluate_hand(
     Ok(PyScoreResult { inner: res })
 }
 
+/// Generate a pure-suit (Chinitsu) 13-tile tenpai quiz with `min_waits..=9` waits in < 0.2ms.
+/// Returns `(suit_char, hand_mjai, wait_mjais)`.
+#[pyfunction]
+#[pyo3(signature = (seed, min_waits=2))]
+fn generate_chinitsu_quiz(seed: u64, min_waits: usize) -> (String, Vec<String>, Vec<String>) {
+    let mut rng = Mt19937::from_seed_slice(&[(seed & 0xffff_ffff) as u32, (seed >> 32) as u32]);
+    let suit_idx = (rng.next_u32() % 3) as usize;
+    let suit_base = suit_idx * 9;
+    let suit_char = ["m", "p", "s"][suit_idx].to_string();
+    let min_w = min_waits.clamp(1, 9);
+
+    for _attempt in 0..4000 {
+        // Build a complete 14-tile single-suit hand (4 groups + 1 pair) then drop 1 tile
+        let mut counts = [0u8; 34];
+        let mut ok = true;
+
+        // Pick pair
+        let pair_num = (rng.next_u32() % 9) as usize;
+        counts[suit_base + pair_num] += 2;
+
+        // Pick 4 groups (favor sequences for rich multi-waits)
+        for _ in 0..4 {
+            let is_seq = (rng.next_u32() % 10) < 8;
+            if is_seq {
+                let s = (rng.next_u32() % 7) as usize;
+                if counts[suit_base + s] < 4
+                    && counts[suit_base + s + 1] < 4
+                    && counts[suit_base + s + 2] < 4
+                {
+                    counts[suit_base + s] += 1;
+                    counts[suit_base + s + 1] += 1;
+                    counts[suit_base + s + 2] += 1;
+                } else {
+                    ok = false;
+                    break;
+                }
+            } else {
+                let k = (rng.next_u32() % 9) as usize;
+                if counts[suit_base + k] <= 1 {
+                    counts[suit_base + k] += 3;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+
+        // Remove 1 random tile from the 14-tile hand to form a 13-tile tenpai hand
+        let mut slots = Vec::with_capacity(14);
+        for d in 0..9 {
+            for _ in 0..counts[suit_base + d] {
+                slots.push(suit_base + d);
+            }
+        }
+        let drop_pos = (rng.next_u32() as usize) % slots.len();
+        counts[slots[drop_pos]] -= 1;
+
+        let waits = crate::shanten::tenpai_waits(&counts, 0);
+        if waits.len() >= min_w {
+            let mut hand_mjai = Vec::with_capacity(13);
+            for d in 0..9 {
+                let t34 = Tile34::from_raw_unchecked((suit_base + d) as u8);
+                for _ in 0..counts[suit_base + d] {
+                    hand_mjai.push(t34.to_string());
+                }
+            }
+            let wait_mjais = waits.into_iter().map(|w| w.to_string()).collect();
+            return (suit_char, hand_mjai, wait_mjais);
+        }
+    }
+
+    // Guaranteed fallback: Nine Gates (9 waits!)
+    let hand = [
+        "1m", "1m", "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m", "9m", "9m",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let waits = ["1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    ("m".to_string(), hand, waits)
+}
+
+/// Generate a realistic natural winning hand from fast Rust simulation for scoring drills.
+/// Returns JSON of `WinDetail` + round metadata (`honba`, `riichi_sticks`).
+#[pyfunction]
+#[pyo3(signature = (seed, rule=None))]
+fn generate_score_quiz_json(seed: u64, rule: Option<PyRuleConfig>) -> String {
+    let cfg = rule
+        .map(|r| r.inner)
+        .unwrap_or_else(|| CoreRuleConfig::tenhou("4p-red-half"));
+
+    for attempt in 0..25u32 {
+        let mut env = GameEngine::new(cfg.clone(), format!("quiz-score-{seed}-{attempt}"), true);
+        env.record_log = true;
+        env.reset_fast();
+        let mut steps = 0usize;
+        while !env.done() && steps < 400 {
+            let mut acts: [Option<CoreAction>; 4] = Default::default();
+            for seat in 0..4 {
+                let legal = &env.cached_legal()[seat];
+                if legal.is_empty() {
+                    continue;
+                }
+                // Simple shanten-greedy policy so wins happen naturally with diverse yaku & melds!
+                let pick = legal
+                    .iter()
+                    .find(|a| matches!(a.action_type, CoreActionType::Tsumo | CoreActionType::Ron))
+                    .or_else(|| {
+                        legal
+                            .iter()
+                            .find(|a| a.action_type == CoreActionType::Riichi)
+                    })
+                    .or_else(|| {
+                        if (seed as usize + steps) % 3 == 0 {
+                            legal.iter().find(|a| {
+                                matches!(a.action_type, CoreActionType::Pon | CoreActionType::Chi)
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| legal.iter().find(|a| a.action_type == CoreActionType::Pass))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        // Minimize shanten on discard
+                        let mut counts = tiles_to_counts34(&env.players[seat].hand);
+                        let m_cnt = env.players[seat].melds.len();
+                        let mut best = &legal[0];
+                        let mut best_sh = 99i8;
+                        for a in legal {
+                            if a.action_type == CoreActionType::Discard {
+                                if let Some(t) = a.tile {
+                                    let idx = t.to_34().index();
+                                    if counts[idx] > 0 {
+                                        counts[idx] -= 1;
+                                        let sh = calculate_shanten_with_melds(&counts, m_cnt);
+                                        counts[idx] += 1;
+                                        if sh < best_sh {
+                                            best_sh = sh;
+                                            best = a;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        best.clone()
+                    });
+                acts[seat] = Some(pick);
+            }
+            env.step_fast(&acts);
+            steps += 1;
+            if let Some(rr) = &env.last_round_result {
+                if rr.kind == "hora" && !rr.winners.is_empty() {
+                    let payload = serde_json::json!({
+                        "honba": rr.honba,
+                        "riichi_sticks": rr.riichi_sticks,
+                        "winner": rr.winners[0],
+                    });
+                    return payload.to_string();
+                }
+            }
+        }
+    }
+    "{}".to_string()
+}
+
 /// Pure-Rust benchmark of full 4-player Hanchan matches (returns `(games, total_steps, elapsed_secs)`).
 #[pyfunction]
 #[pyo3(signature = (num_games=200, seed_prefix="bench", record_log=false))]
@@ -989,6 +1198,8 @@ pub fn riichi_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(calculate_shanten_and_waits, m)?)?;
     m.add_function(wrap_pyfunction!(compute_discard_hints, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_hand, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_chinitsu_quiz, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_score_quiz_json, m)?)?;
     m.add_function(wrap_pyfunction!(benchmark_hanchan, m)?)?;
     m.add_function(wrap_pyfunction!(benchmark_shanten, m)?)?;
     // Suppress unused import warning on Tile34

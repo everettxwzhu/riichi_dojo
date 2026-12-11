@@ -7,20 +7,24 @@ import {
   ChevronsRight,
   Eye,
   EyeOff,
+  GitBranch,
   Play,
   SkipBack,
   SkipForward,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { api } from '../api';
-import type { EngineInfo, ReplayData, ReplayMeta, ReviewDecisionPoint, ReviewReport } from '../types';
+import type { EngineInfo, RdmpPacket, ReplayData, ReplayMeta, ReviewDecisionPoint, ReviewReport } from '../types';
+import { LlmShareModal } from './LlmShareModal';
 import { MahjongTable } from './MahjongTable';
 import { TileSvg } from './TileSvg';
 
 interface ReviewWorkspaceProps {
   engines: EngineInfo[];
   initialReplayId?: string | null;
+  onTakeover?: (replayId: string, eventIndex: number, humanSeat: number) => Promise<void> | void;
 }
 
 const SEVERITY_META = {
@@ -30,7 +34,11 @@ const SEVERITY_META = {
   blunder: { label: '恶手', cls: 'bg-red-500/25 text-red-300 border-red-500/50' },
 };
 
-export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({ engines, initialReplayId }) => {
+export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
+  engines,
+  initialReplayId,
+  onTakeover,
+}) => {
   const [replays, setReplays] = useState<ReplayMeta[]>([]);
   const [selectedId, setSelectedId] = useState<string>(initialReplayId || '');
   const [replay, setReplay] = useState<ReplayData | null>(null);
@@ -59,6 +67,9 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({ engines, initi
   const [importName, setImportName] = useState('导入牌谱');
   const [importError, setImportError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [llmPacket, setLlmPacket] = useState<RdmpPacket | null>(null);
+  const [exportingLlm, setExportingLlm] = useState(false);
+  const [takingOver, setTakingOver] = useState(false);
 
   const refreshReplays = useCallback(async (pickId?: string) => {
     const list = await api.listReplays();
@@ -146,6 +157,42 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({ engines, initi
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [frames.length, jumpMismatch]);
+
+  const handleExportLlm = async () => {
+    if (!selectedId || !currentFrame) return;
+    setExportingLlm(true);
+    setAnalyzeError('');
+    try {
+      const pkt = await api.getReplayLlmPacket(selectedId, {
+        frame_index: frameIdx,
+        player_id: perspectiveSeat,
+        engine_id: reviewEngineId,
+        engine_name: report?.engine_name,
+        candidates: currentDecision?.candidates,
+        actual_label: currentDecision?.actual_label,
+        actual_action_key: currentDecision?.actual_action_key,
+        severity: currentDecision?.severity,
+      });
+      setLlmPacket(pkt);
+    } catch (e) {
+      setAnalyzeError(`生成 LLM 局面协议失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setExportingLlm(false);
+    }
+  };
+
+  const handleTakeoverClick = async () => {
+    if (!selectedId || !currentFrame || !onTakeover) return;
+    setTakingOver(true);
+    setAnalyzeError('');
+    try {
+      await onTakeover(selectedId, currentFrame.event_index, perspectiveSeat);
+    } catch (e) {
+      setAnalyzeError(`接管局面失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTakingOver(false);
+    }
+  };
 
   const handleAnalyze = async () => {
     if (!selectedId) return;
@@ -279,6 +326,33 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({ engines, initi
               {revealAll ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
               透视四家
             </button>
+
+            {currentFrame && (
+              <>
+                <button
+                  type="button"
+                  disabled={exportingLlm}
+                  onClick={handleExportLlm}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/90 hover:bg-amber-400 disabled:opacity-40 text-stone-950 font-bold whitespace-nowrap cursor-pointer"
+                  title="把当前巡的牌效、安全度与 Mortal Q值打包成 RDMP 协议，发给 LLM 深度解读"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {exportingLlm ? '打包中…' : 'LLM 解读'}
+                </button>
+                {onTakeover && (
+                  <button
+                    type="button"
+                    disabled={takingOver}
+                    onClick={handleTakeoverClick}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold whitespace-nowrap cursor-pointer"
+                    title="用同一副牌山从这一巡原地接管继续打完本局（What-If 分支练习）"
+                  >
+                    <GitBranch className="w-3.5 h-3.5" />
+                    {takingOver ? '接管中…' : '从这巡接管重打'}
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -577,6 +651,30 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({ engines, initi
                       );
                     })}
                   </div>
+
+                  {/* Quick Actions on Decision Card: LLM RDMP + What-If Takeover */}
+                  <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/10">
+                    <button
+                      type="button"
+                      disabled={exportingLlm}
+                      onClick={handleExportLlm}
+                      className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {exportingLlm ? '打包中…' : '给 LLM 解读此手'}
+                    </button>
+                    {onTakeover && (
+                      <button
+                        type="button"
+                        disabled={takingOver}
+                        onClick={handleTakeoverClick}
+                        className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white cursor-pointer"
+                      >
+                        <GitBranch className="w-3.5 h-3.5" />
+                        {takingOver ? '接管中…' : '原地接管重打'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="text-xs text-stone-400 bg-black/25 border border-white/10 rounded-lg p-2.5">
@@ -692,6 +790,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({ engines, initi
           </div>
         </div>
       )}
+      {llmPacket && <LlmShareModal packet={llmPacket} onClose={() => setLlmPacket(null)} />}
     </div>
   );
 };

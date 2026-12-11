@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 import uuid
 from datetime import datetime
@@ -12,6 +13,7 @@ from riichi_engine import ActionType, MeldType, RuleConfig
 
 from backend.engines.base import BaseSeatEngine, EngineDecision
 from backend.engines.registry import create_seat_engine, get_engine_display_name
+from backend.llm_protocol import build_rdmp_packet
 from backend.models import (
     CoachAdvice,
     DiscardItem,
@@ -235,17 +237,25 @@ def _legal_action_to_item(idx: int, act: Any) -> LegalActionItem:
 
 
 class GameSession:
-    def __init__(self, config: GameConfig):
+    def __init__(
+        self,
+        config: GameConfig,
+        *,
+        prebuilt_env: Optional[tuple[Any, dict[int, Any]]] = None,
+    ):
         self.game_id = uuid.uuid4().hex[:10]
         self.config = config
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.env = riichi_engine.RiichiEnv(
-            game_mode=config.mode,
-            seed=str(config.seed) if config.seed is not None else None,
-            rule=_build_rule_config(config.rule_preset, config.mode),
-            random_first_dealer=config.random_first_dealer,
-        )
-        self.obs_dict = self.env.reset()
+        if prebuilt_env is not None:
+            self.env, self.obs_dict = prebuilt_env
+        else:
+            self.env = riichi_engine.RiichiEnv(
+                game_mode=config.mode,
+                seed=str(config.seed) if config.seed is not None else None,
+                rule=_build_rule_config(config.rule_preset, config.mode),
+                random_first_dealer=config.random_first_dealer,
+            )
+            self.obs_dict = self.env.reset()
         self._mjai_log: list[dict[str, Any]] = []
         self._sync_mjai_log()
         self.step_id = 0
@@ -634,6 +644,33 @@ class GameSession:
             if advice is not None and self._ws_send is not None:
                 await self._ws_send({"type": "coach", "advice": advice.model_dump()})
             return advice
+
+    async def build_llm_packet(self) -> dict[str, Any]:
+        """Export current live decision point in RDMP v1.0 format (auto-evaluates coach if needed)."""
+        async with self._lock:
+            advice = self.current_coach_advice
+            if advice is None and self.status == "playing":
+                advice = await self._compute_coach_advice(force=True)
+            state = self._build_table_state()
+            actor_seat = self.config.human_seat if self.config.human_seat >= 0 else state.current_turn
+            cands = [c.model_dump() for c in advice.candidates] if advice else []
+            eng_name = advice.engine_name if advice else get_engine_display_name(self.coach_engine_id)
+            return build_rdmp_packet(
+                mode=state.mode,
+                rule_preset=state.rule_preset,
+                kyoku_label=state.kyoku_label,
+                round_wind=state.round_wind,
+                honba=state.honba,
+                riichi_sticks=state.riichi_sticks,
+                oya=state.oya,
+                remaining_tiles=state.remaining_tiles,
+                dora_indicators=state.dora_indicators,
+                players=[p.model_dump() for p in state.players],
+                actor_seat=actor_seat,
+                engine_name=eng_name,
+                candidates=cands,
+                source_label="实时对局指导",
+            )
 
     async def update_coach_settings(self, engine_id: Optional[str] = None, mode: Optional[str] = None) -> TableState:
         async with self._lock:
@@ -1147,6 +1184,199 @@ class GameSession:
             await self.coach.close()
 
 
+def _reconstruct_takeover_env(
+    replay_raw: dict[str, Any],
+    event_index: int,
+    human_seat: int,
+    rule_preset: str = "tenhou",
+) -> tuple[Any, dict[int, Any]]:
+    """Reconstruct exact 136-tile kyoku wall from a replay and step Rust RiichiEnv right to `event_index`."""
+    events: list[dict[str, Any]] = replay_raw.get("events") or []
+    if not events:
+        raise ValueError("牌谱事件为空")
+    ev_idx = max(0, min(event_index, len(events) - 1))
+
+    # Locate enclosing kyoku [start_idx .. end_idx]
+    start_idx = 0
+    for i in range(ev_idx, -1, -1):
+        if events[i].get("type") == "start_kyoku":
+            start_idx = i
+            break
+    end_idx = len(events) - 1
+    for i in range(start_idx + 1, len(events)):
+        if events[i].get("type") == "end_kyoku":
+            end_idx = i
+            break
+
+    kyoku_evs = events[start_idx : end_idx + 1]
+    sk = kyoku_evs[0]
+    if sk.get("type") != "start_kyoku":
+        raise ValueError("未找到本局开局事件")
+
+    wind_to_int = {"E": 0, "S": 1, "W": 2, "N": 3}
+    rw_int = wind_to_int.get(str(sk.get("bakaze", "E")), 0)
+    knum = int(sk.get("kyoku", 1))
+    honba = int(sk.get("honba", 0))
+    kyotaku = int(sk.get("kyotaku", 0))
+    oya = int(sk.get("oya", 0))
+    scores = [int(x) for x in sk.get("scores", [25000, 25000, 25000, 25000])]
+    tehais = sk.get("tehais") or [[], [], [], []]
+
+    # Allocate exact physical tile IDs (0..135) preserving red fives cleanly
+    used: set[int] = set()
+
+    def alloc_tid(pai: str) -> int:
+        if pai in ("5mr", "0m") and 16 not in used:
+            used.add(16)
+            return 16
+        if pai in ("5pr", "0p") and 52 not in used:
+            used.add(52)
+            return 52
+        if pai in ("5sr", "0s") and 88 not in used:
+            used.add(88)
+            return 88
+        base = riichi_engine.mjai_to_tid(pai)
+        t34 = base // 4
+        order = [1, 2, 3, 0] if t34 in (4, 13, 22) else [0, 1, 2, 3]
+        for c in order:
+            cand = t34 * 4 + c
+            if cand not in used:
+                used.add(cand)
+                return cand
+        raise ValueError(f"牌山构造冲突: {pai} 超过 4 枚")
+
+    wall_slots: list[Optional[int]] = [None] * 136
+    # Dora indicators: slots 4, 6, 8, 10, 12
+    wall_slots[4] = alloc_tid(sk.get("dora_marker", "1m"))
+    dora_slot_cursor = 6
+
+    # Initial 52 dealt tiles: slots 14..66 (4 seats x 13 tiles)
+    live_cursor = 14
+    for s in range(4):
+        for pai in tehais[s]:
+            wall_slots[live_cursor] = alloc_tid(pai)
+            live_cursor += 1
+
+    # Walk kyoku draws & kan doras to preserve the exact hidden wall future!
+    rinshan_cursor = 0
+    prev_was_kan = False
+    for ev in kyoku_evs[1:]:
+        t = ev.get("type")
+        if t in ("ankan", "kakan", "daiminkan"):
+            prev_was_kan = True
+        elif t == "dora":
+            if dora_slot_cursor <= 12:
+                wall_slots[dora_slot_cursor] = alloc_tid(ev["dora_marker"])
+                dora_slot_cursor += 2
+        elif t == "tsumo":
+            pai = ev.get("pai")
+            if pai and pai != "?":
+                if prev_was_kan and rinshan_cursor < 4:
+                    wall_slots[rinshan_cursor] = alloc_tid(pai)
+                    rinshan_cursor += 1
+                    prev_was_kan = False
+                elif live_cursor < 136:
+                    wall_slots[live_cursor] = alloc_tid(pai)
+                    live_cursor += 1
+                    prev_was_kan = False
+        elif t in ("dahai", "chi", "pon"):
+            prev_was_kan = False
+
+    # Fill any remaining undrawn slots deterministically from unused tids
+    leftover = [t for t in range(136) if t not in used]
+    rng = random.Random(f"takeover-{replay_raw.get('replay_id', '')}-{start_idx}")
+    rng.shuffle(leftover)
+    li = 0
+    for idx in range(136):
+        if wall_slots[idx] is None:
+            wall_slots[idx] = leftover[li]
+            li += 1
+
+    wall_raw = [int(x) for x in wall_slots]
+    rule = _build_rule_config(rule_preset, "4p-red-single")
+    env, obs_dict = riichi_engine.RiichiEnv.from_custom_kyoku(
+        wall_tiles=wall_raw,
+        round_wind=rw_int,
+        kyoku_idx=knum - 1,
+        oya=oya,
+        honba=honba,
+        riichi_sticks=kyotaku,
+        scores=scores,
+        game_mode="4p-red-single",
+        rule=rule,
+        seed=f"whatif-{replay_raw.get('replay_id', 'r')}-{ev_idx}",
+    )
+
+    # Determine replay stop offset inside kyoku_evs:
+    # If user picked a dahai/reach/chi/pon/kan/hora by human_seat, stop RIGHT BEFORE that event so user can re-decide!
+    rel_target = ev_idx - start_idx
+    target_ev = kyoku_evs[rel_target]
+    if target_ev.get("type") in ("dahai", "reach", "chi", "pon", "daiminkan", "ankan", "kakan", "hora") and int(target_ev.get("actor", -1)) == human_seat:
+        stop_before = rel_target
+    else:
+        stop_before = rel_target + 1
+
+    def pass_all(cur_obs: dict[int, Any]) -> dict[int, Any]:
+        acts = {}
+        for s, o in cur_obs.items():
+            legal = o.legal_actions()
+            p_act = next((a for a in legal if a.action_type == ActionType.PASS), None)
+            if p_act is not None:
+                acts[s] = p_act
+        return env.step(acts) if acts else cur_obs
+
+    def is_response_phase(cur_obs: dict[int, Any]) -> bool:
+        if not cur_obs:
+            return False
+        first_o = next(iter(cur_obs.values()))
+        return any(a.action_type == ActionType.PASS for a in first_o.legal_actions())
+
+    # Step through prefix events cleanly
+    i = 1
+    while i < stop_before and not env.done():
+        ev = kyoku_evs[i]
+        t = ev.get("type")
+        if t in ("tsumo", "dora", "reach_accepted", "end_kyoku"):
+            # If env is waiting in Response phase before a tsumo, everybody passed!
+            if t == "tsumo" and is_response_phase(obs_dict):
+                obs_dict = pass_all(obs_dict)
+            i += 1
+            continue
+
+        if t in ("reach", "dahai", "ankan", "kakan"):
+            actor = int(ev["actor"])
+            if is_response_phase(obs_dict):
+                obs_dict = pass_all(obs_dict)
+            if actor in obs_dict:
+                act = _match_mjai_to_legal(obs_dict[actor], ev)
+                if act is not None:
+                    obs_dict = env.step({actor: act})
+            i += 1
+            continue
+
+        if t in ("chi", "pon", "daiminkan"):
+            actor = int(ev["actor"])
+            if is_response_phase(obs_dict):
+                acts: dict[int, Any] = {}
+                for s, o in obs_dict.items():
+                    if s == actor:
+                        acts[s] = _match_mjai_to_legal(o, ev)
+                    else:
+                        legal = o.legal_actions()
+                        acts[s] = next((a for a in legal if a.action_type == ActionType.PASS), legal[0])
+                obs_dict = env.step(acts)
+            i += 1
+            continue
+
+        i += 1
+
+    # If target was human_seat's own Turn action and we're sitting in a Response phase right before human's tsumo, clear the pass
+    if is_response_phase(obs_dict) and human_seat not in obs_dict:
+        obs_dict = pass_all(obs_dict)
+
+    return env, obs_dict
+
+
 class GameManager:
     def __init__(self) -> None:
         self.sessions: dict[str, GameSession] = {}
@@ -1158,6 +1388,44 @@ class GameManager:
             old = self.sessions.pop(oldest_id)
             await old.close()
         session = GameSession(config)
+        self.sessions[session.game_id] = session
+        return session
+
+    async def create_takeover_game(
+        self,
+        replay_raw: dict[str, Any],
+        event_index: int,
+        human_seat: int = 0,
+        coach_engine: str = "mortal",
+        coach_mode: str = "live",
+        opponent_engine: str = "mortal",
+        ai_delay_ms: int = 260,
+    ) -> GameSession:
+        if len(self.sessions) > 6:
+            oldest_id = next(iter(self.sessions))
+            old = self.sessions.pop(oldest_id)
+            await old.close()
+
+        rule_preset = str(replay_raw.get("rule_preset") or "tenhou")
+        if rule_preset not in ("tenhou", "mleague", "majsoul"):
+            rule_preset = "tenhou"
+
+        prebuilt = _reconstruct_takeover_env(replay_raw, event_index, human_seat, rule_preset)
+        seat_engines = [
+            "human" if s == human_seat else opponent_engine
+            for s in range(4)
+        ]
+        cfg = GameConfig(
+            mode="4p-red-single",
+            rule_preset=rule_preset,  # type: ignore[arg-type]
+            random_first_dealer=False,
+            human_seat=human_seat,
+            seat_engines=seat_engines,
+            coach_engine=coach_engine,
+            coach_mode=coach_mode,  # type: ignore[arg-type]
+            ai_delay_ms=ai_delay_ms,
+        )
+        session = GameSession(cfg, prebuilt_env=prebuilt)
         self.sessions[session.game_id] = session
         return session
 
