@@ -1,7 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Brain, CheckCircle2, Cpu, Eye, History, Play, RotateCw, Shield, Swords, Trash2 } from 'lucide-react';
 import { api } from '../api';
-import type { EngineInfo, GameConfig, ReplayMeta, ResumableGameInfo } from '../types';
+import {
+  CODENAME_STYLE_OPTIONS,
+  type EngineInfo,
+  type GameConfig,
+  type ReplayMeta,
+  type ResumableGameInfo,
+} from '../types';
 import { TileSvg } from './TileSvg';
 
 export interface StartMatchOptions {
@@ -48,6 +54,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const [coachEngine, setCoachEngine] = useState<string>(mortalId);
   const [coachDisplay, setCoachDisplay] = useState<'live' | 'peek'>('live');
   const [aiDelayMs, setAiDelayMs] = useState<number>(680);
+  const [codenameStyle, setCodenameStyle] = useState<string>('random');
   const [recentReplays, setRecentReplays] = useState<ReplayMeta[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [resumable, setResumable] = useState<ResumableGameInfo | null>(null);
@@ -143,6 +150,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         coach_engine: coachEngine,
         coach_mode: isCoach ? coachDisplay : 'off',
         ai_delay_ms: aiDelayMs,
+        codename_style: codenameStyle,
       },
       showHelpers: isCoach,
       showCoachDrawer: isCoach,
@@ -416,6 +424,20 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                     </button>
                   ))}
                 </div>
+              </div>
+              <div className="col-span-2">
+                <div className="text-xs font-semibold text-stone-400 mb-2">四家代号风格</div>
+                <select
+                  value={codenameStyle}
+                  onChange={(e) => setCodenameStyle(e.target.value)}
+                  className="w-full bg-[#182521] border border-white/15 rounded-lg px-3 py-2 text-xs text-stone-100"
+                >
+                  {CODENAME_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.names.length > 0 ? `${opt.label} · ${opt.names.join(' / ')}` : opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 

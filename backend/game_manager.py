@@ -48,7 +48,23 @@ REPLAYS_DIR = PROJECT_ROOT / "data" / "replays"
 REPLAYS_DIR.mkdir(parents=True, exist_ok=True)
 CHECKPOINT_PATH = PROJECT_ROOT / "data" / "last_session.json"
 
-SEAT_CODENAMES = ["青岚", "赤狐", "白羽", "玄鸦"]
+CODENAME_STYLES: dict[str, tuple[str, list[str]]] = {
+    "spirit": ("山海灵兽", ["青岚", "赤狐", "白羽", "玄鸦"]),
+    "hanafuda": ("和风花札", ["松鹤", "梅莺", "樱幕", "桐凤"]),
+    "stars": ("四象星宿", ["青龙", "朱雀", "白虎", "玄武"]),
+    "wuxia": ("武侠江湖", ["听雪", "斩风", "孤鸿", "落星"]),
+    "cyber": ("赛博霓虹", ["零号", "红莲", "银翼", "暗影"]),
+    "scholar": ("文人四雅", ["清风", "明月", "寒竹", "幽兰"]),
+    "izakaya": ("深夜雀馆", ["摸切侠", "立直狂", "副露王", "避四仙"]),
+}
+SEAT_CODENAMES = CODENAME_STYLES["spirit"][1]
+
+
+def resolve_seat_codenames(style: str = "random") -> list[str]:
+    if style in CODENAME_STYLES:
+        return list(CODENAME_STYLES[style][1])
+    chosen_key = random.choice(list(CODENAME_STYLES.keys()))
+    return list(CODENAME_STYLES[chosen_key][1])
 
 KYOKU_NUM_ZH = {1: "一", 2: "二", 3: "三", 4: "四"}
 ENGINE_DISPLAY_NAMES = {
@@ -271,12 +287,13 @@ class GameSession:
         self.status: str = "playing"  # playing | round_end | game_end
         self._ai_game_mode = "4p-red-half" if config.mode == "4p-red-half" else "4p-red-east"
 
-        # Clean 4-seat codenames (e.g. 青岚(你) / 赤狐 / 白羽 / 玄鸦)
+        # Clean 4-seat codenames from chosen or random style pack
         if player_names_override and len(player_names_override) == 4:
             self.player_names = list(player_names_override)
         else:
+            pack = resolve_seat_codenames(config.codename_style)
             self.player_names = [
-                f"{SEAT_CODENAMES[seat]}(你)" if seat == config.human_seat else SEAT_CODENAMES[seat]
+                f"{pack[seat]}(你)" if seat == config.human_seat else pack[seat]
                 for seat in range(4)
             ]
 

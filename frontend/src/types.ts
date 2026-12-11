@@ -200,6 +200,23 @@ export interface TableState {
   tenhou_toggles: TenhouToggles;
 }
 
+export interface CodenameStyleOption {
+  id: string;
+  label: string;
+  names: string[];
+}
+
+export const CODENAME_STYLE_OPTIONS: CodenameStyleOption[] = [
+  { id: 'random', label: '每次随机（7 组风格）', names: [] },
+  { id: 'spirit', label: '山海灵兽', names: ['青岚', '赤狐', '白羽', '玄鸦'] },
+  { id: 'hanafuda', label: '和风花札', names: ['松鹤', '梅莺', '樱幕', '桐凤'] },
+  { id: 'stars', label: '四象星宿', names: ['青龙', '朱雀', '白虎', '玄武'] },
+  { id: 'wuxia', label: '武侠江湖', names: ['听雪', '斩风', '孤鸿', '落星'] },
+  { id: 'cyber', label: '赛博霓虹', names: ['零号', '红莲', '银翼', '暗影'] },
+  { id: 'scholar', label: '文人四雅', names: ['清风', '明月', '寒竹', '幽兰'] },
+  { id: 'izakaya', label: '深夜雀馆', names: ['摸切侠', '立直狂', '副露王', '避四仙'] },
+];
+
 export interface GameConfig {
   mode: '4p-red-east' | '4p-red-half' | '4p-red-single';
   rule_preset?: 'tenhou' | 'mleague' | 'majsoul';
@@ -209,6 +226,7 @@ export interface GameConfig {
   coach_engine: string;
   coach_mode: 'off' | 'peek' | 'live';
   ai_delay_ms: number;
+  codename_style?: string;
 }
 
 export interface ReplayMeta {

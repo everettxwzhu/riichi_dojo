@@ -46,6 +46,7 @@ class GameConfig(BaseModel):
     coach_engine: str = "mortal"
     coach_mode: Literal["off", "peek", "live"] = "live"
     ai_delay_ms: int = 680
+    codename_style: str = "random"
     seed: Optional[str | int] = None
 
 

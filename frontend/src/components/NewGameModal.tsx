@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Play, X } from 'lucide-react';
-import type { EngineInfo, GameConfig } from '../types';
+import { CODENAME_STYLE_OPTIONS, type EngineInfo, type GameConfig } from '../types';
 
 interface NewGameModalProps {
   engines: EngineInfo[];
@@ -27,6 +27,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
   const [coachEngine, setCoachEngine] = useState<string>(defaultMortal);
   const [coachMode, setCoachMode] = useState<'off' | 'peek' | 'live'>('live');
   const [aiDelayMs, setAiDelayMs] = useState<number>(680);
+  const [codenameStyle, setCodenameStyle] = useState<string>('random');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,6 +43,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
       coach_engine: coachEngine,
       coach_mode: coachMode,
       ai_delay_ms: aiDelayMs,
+      codename_style: codenameStyle,
     });
   };
 
@@ -238,6 +240,21 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({ engines, onClose, on
             </div>
           </div>
         )}
+
+        <div>
+          <label className="block text-xs text-stone-400 mb-1">四家代号风格</label>
+          <select
+            value={codenameStyle}
+            onChange={(e) => setCodenameStyle(e.target.value)}
+            className="w-full bg-[#182521] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-stone-100"
+          >
+            {CODENAME_STYLE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.names.length > 0 ? `${opt.label} · ${opt.names.join(' / ')}` : opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
         <div>
           <label className="flex items-center justify-between text-xs text-stone-400 mb-1">
