@@ -18,10 +18,12 @@ from backend.external_sync import (
     add_or_sync_tenhou_account,
     add_or_update_manual_account,
     delete_saved_account,
+    import_majsoul_client_sync,
     save_career_goal,
     search_majsoul_players,
     sync_all_external_accounts,
     sync_existing_account,
+    sync_tenhou_logs_for_account,
     update_account_meta,
 )
 from backend.game_manager import GameManager, mask_event_for_player
@@ -29,6 +31,7 @@ from backend.llm_protocol import build_rdmp_packet
 from backend.models import GameConfig
 from backend.reviewer import delete_replay, import_mjai_jsonl, list_replays, load_replay_raw, reconstruct_replay_frames, run_ai_review
 from backend.stats import compute_career_stats
+from backend.tenhou_mjlog import import_tenhou_url_as_local_replay
 from backend.training import (
     generate_chinitsu_problem,
     generate_nanikiru_problem,
@@ -54,10 +57,19 @@ app = FastAPI(title="雀道 Riichi Dojo", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def allow_private_network_access(request, call_next):
+    """Allow local browser bookmarklets from HTTPS Majsoul/Tenhou tabs to sync to localhost."""
+    response = await call_next(request)
+    if request.headers.get("access-control-request-private-network") == "true":
+        response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
 
 
 @app.get("/api/health")
@@ -546,6 +558,54 @@ async def bind_tenhou_account(req: TenhouBindRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
+
+
+class TenhouLogImportRequest(BaseModel):
+    tenhou_name: str
+    log_urls: list[str] | str
+    label: str = ""
+
+
+class ReplayTenhouImportRequest(BaseModel):
+    url: str
+    player_name: Optional[str] = None
+
+
+@app.post("/api/replays/import-tenhou")
+async def import_tenhou_replay(req: ReplayTenhouImportRequest) -> dict[str, Any]:
+    try:
+        payload = await import_tenhou_url_as_local_replay(req.url, player_name=req.player_name)
+        return {"replay_id": payload["replay_id"], "meta": {k: v for k, v in payload.items() if k != "events"}}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"导入天凤牌谱失败: {e}")
+
+
+@app.post("/api/stats/accounts/tenhou-logs")
+async def bind_tenhou_logs(req: TenhouLogImportRequest) -> dict[str, Any]:
+    try:
+        acc = await sync_tenhou_logs_for_account(
+            tenhou_name=req.tenhou_name,
+            raw_logs=req.log_urls,
+            label=req.label,
+        )
+        return {"account": acc}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/stats/accounts/majsoul-client-sync")
+async def sync_majsoul_from_web_client(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        acc = import_majsoul_client_sync(payload)
+        return {"account": acc}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"解析雀魂网页同步数据失败: {e}")
 
 
 @app.post("/api/stats/accounts/manual")

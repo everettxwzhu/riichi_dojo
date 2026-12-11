@@ -29,6 +29,7 @@ data/career_accounts.json
 data/career_accounts.json.tmp
 data/career_goal.json
 data/career_goal.json.tmp
+data/tenhou_mjlogs/
 
 # Rust build artifacts (for upcoming self-built engine_rs/)
 target/

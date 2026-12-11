@@ -13,6 +13,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from backend.rank_goals import MAJSOUL_LEVEL_ID_MAP, majsoul_level_label
+from backend.tenhou_mjlog import (
+    analyze_tenhou_log_ids,
+    extract_all_tenhou_log_ids,
+    extract_tenhou_log_id,
+    tenhou_viewer_url,
+)
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CAREER_ACCOUNTS_PATH = DATA_DIR / "career_accounts.json"
@@ -384,32 +390,46 @@ async def fetch_tenhou_account_stats(
         raise ValueError(f"账号「{name}」在所选条件下没有四麻段位战记录")
 
     avg_rank = round(sum((i + 1) * c for i, c in enumerate(rank_counts)) / total_matches, 3)
-    # Approximate raw end-of-game scores from Nodocchi ptr (ptr ≈ (score - 25000)/1000 + uma[+30,+10,-10,-30])
-    uma_nod = [30.0, 10.0, -10.0, -30.0]
+    # Exact inverse of Tenhou Nodocchi ptr:
+    # Tenhou owari ptr = (score - 30000)/1000 + [+40, +10, -10, -20]
+    # => score = (ptr + [-10, +20, +40, +50]) * 1000
+    nod_score_offset = [-10.0, 20.0, 40.0, 50.0]
     rank_avg_scores = [
-        int(round(25000 + ((ptr_sum_by_rank[i] / rank_counts[i]) - uma_nod[i]) * 1000))
+        int(round(((ptr_sum_by_rank[i] / rank_counts[i]) + nod_score_offset[i]) * 1000))
         if rank_counts[i] > 0
         else 0
         for i in range(4)
     ]
 
     matched_games.sort(key=lambda x: x["starttime"], reverse=True)
-    recent_matches = [
-        {
+    public_log_ids: list[str] = []
+    recent_matches = []
+    for g in matched_games[:40]:
+        lid = extract_tenhou_log_id(g["url"])
+        if lid and lid not in public_log_ids:
+            public_log_ids.append(lid)
+        viewer = tenhou_viewer_url(lid) if lid else ""
+        recent_matches.append({
             "source": "tenhou",
             "account_label": name,
-            "match_id": g["url"] or f"th_{g['starttime']}",
-            "external_url": g["url"],
+            "match_id": lid or f"th_{g['starttime']}",
+            "external_url": viewer,
             "timestamp": g["starttime"],
             "created_at": datetime.fromtimestamp(g["starttime"]).strftime("%Y-%m-%d %H:%M") if g["starttime"] > 0 else "",
             "mode": g["mode"],
             "room_label": g["room_label"],
             "rank": g["rank"],
-            "score": int(round(25000 + (g["ptr"] - uma_nod[g["rank"] - 1]) * 1000)),
+            "score": int(round((g["ptr"] + nod_score_offset[g["rank"] - 1]) * 1000)),
             "ptr": g["ptr"],
-        }
-        for g in matched_games[:25]
-    ]
+        })
+
+    # Also collect any older public log_ids (up to 40 total) for auto hand-level .mjlog analysis
+    for g in matched_games[40:]:
+        if len(public_log_ids) >= 40:
+            break
+        lid = extract_tenhou_log_id(g["url"])
+        if lid and lid not in public_log_ids:
+            public_log_ids.append(lid)
 
     # Identify primary room played
     primary_room = max(room_counts.items(), key=lambda kv: kv[1])[0]
@@ -420,12 +440,14 @@ async def fetch_tenhou_account_stats(
         "external_id": name,
         "rate_4p": rate_4p,
         "level_label": level_label,
+        "profile_url": f"https://nodocchi.moe/tenhoulog/#!&name={urllib.parse.quote(name, safe='')}",
         "room_counts": room_counts,
+        "public_log_ids": public_log_ids,
         "stats": {
             "total_matches": total_matches,
             "hanchan_matches": hanchan_cnt,
             "east_matches": east_cnt,
-            "total_kyokus": 0,  # Nodocchi only stores match-level results unless user supplies manual overlay
+            "total_kyokus": 0,
             "has_hand_stats": False,
             "rank_counts": rank_counts,
             "rank_avg_scores": rank_avg_scores,
@@ -498,6 +520,53 @@ async def add_or_sync_majsoul_account(
     return existing
 
 
+async def _enrich_tenhou_account_with_mjlogs(account: dict[str, Any], log_ids: list[str]) -> None:
+    """Download/cache official Tenhou .mjlog XMLs, attach verified viewer links, and populate full hand-level stats."""
+    if not log_ids:
+        return
+    name = str(account.get("nickname") or account.get("external_id") or "")
+    analysis = await analyze_tenhou_log_ids(log_ids, target_player=name, max_logs=60)
+    hs = analysis["hand_stats"]
+    # Require >= 12 parsed kyokus before populating career hand-level averages (prevents a single
+    # public 1-kyoku yakuman bust log from skewing career deal-in rate to 100%).
+    if hs.get("has_hand_stats") and int(hs.get("total_kyokus", 0)) >= 12:
+        st = account.setdefault("stats", {})
+        st.update(hs)
+    account["parsed_mjlog_count"] = int(analysis["parsed_count"])
+    account["parsed_mjlog_kyokus"] = int(hs.get("total_kyokus", 0))
+    if analysis["latest_dan"]:
+        r4 = int(account.get("rate_4p") or 0)
+        rc = account.get("room_counts") or {}
+        primary_room = max(rc.items(), key=lambda kv: kv[1])[0] if rc else "天凤"
+        account["level_label"] = f"{analysis['latest_dan']} · R{r4} · {primary_room}" if r4 > 0 else f"{analysis['latest_dan']} · {primary_room}"
+
+    # Attach exact Tenhou viewer URLs (with &tw=seat) onto recent_matches and prepend any newly parsed matches not in Nodocchi
+    existing_recent: list[dict[str, Any]] = account.get("recent_matches") or []
+    by_id = {m.get("match_id"): m for m in existing_recent}
+    for pm in analysis["matches"]:
+        lid = pm["match_id"]
+        if lid in by_id:
+            by_id[lid]["external_url"] = pm["external_url"]
+            by_id[lid]["score"] = pm["score"]
+            by_id[lid]["room_label"] = pm["room_label"]
+            continue
+        # Match by timestamp window (±3600s) + same rank if Nodocchi entry lacked url
+        matched = False
+        for em in existing_recent:
+            if not em.get("external_url") and em.get("rank") == pm["rank"] and abs(int(em.get("timestamp", 0)) - int(pm.get("timestamp", 0))) <= 3600:
+                em["match_id"] = lid
+                em["external_url"] = pm["external_url"]
+                em["score"] = pm["score"]
+                matched = True
+                break
+        if not matched:
+            existing_recent.append(pm)
+            by_id[lid] = pm
+
+    existing_recent.sort(key=lambda x: int(x.get("timestamp", 0)), reverse=True)
+    account["recent_matches"] = existing_recent[:40]
+
+
 async def add_or_sync_tenhou_account(
     tenhou_name: str,
     label: str = "",
@@ -510,7 +579,7 @@ async def add_or_sync_tenhou_account(
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ext_id = fetched["nickname"]
     existing = next(
-        (a for a in accounts if a.get("platform") == "tenhou" and a.get("source_type") == "nodocchi" and str(a.get("external_id")).lower() == ext_id.lower()),
+        (a for a in accounts if a.get("platform") == "tenhou" and a.get("source_type") in ("nodocchi", "tenhou_mjlog") and str(a.get("external_id")).lower() == ext_id.lower()),
         None,
     )
     if existing is None:
@@ -520,13 +589,16 @@ async def add_or_sync_tenhou_account(
             "source_type": "nodocchi",
             "external_id": ext_id,
             "enabled": True,
+            "saved_log_ids": [],
         }
         accounts.append(existing)
 
+    existing["source_type"] = "nodocchi"
     existing["nickname"] = fetched["nickname"]
     existing["label"] = label.strip() or existing.get("label") or fetched["nickname"]
     existing["rate_4p"] = fetched["rate_4p"]
     existing["level_label"] = fetched["level_label"]
+    existing["profile_url"] = fetched["profile_url"]
     existing["room_counts"] = fetched["room_counts"]
     existing["min_level"] = min_level
     existing["play_length"] = play_length
@@ -535,6 +607,238 @@ async def add_or_sync_tenhou_account(
     existing["last_synced_at"] = now_str
     if manual_hand_overlay:
         apply_manual_hand_overlay(existing, manual_hand_overlay)
+
+    # Merge previously saved log_ids + newly discovered public log_ids and auto-parse .mjlog XMLs!
+    merged_logs: list[str] = []
+    for lid in list(existing.get("saved_log_ids") or []) + list(fetched.get("public_log_ids") or []):
+        if lid and lid not in merged_logs:
+            merged_logs.append(lid)
+    existing["saved_log_ids"] = merged_logs[:120]
+    if merged_logs:
+        await _enrich_tenhou_account_with_mjlogs(existing, merged_logs)
+
+    save_accounts(accounts)
+    return existing
+
+
+async def sync_tenhou_logs_for_account(
+    tenhou_name: str,
+    raw_logs: list[str] | str,
+    label: str = "",
+) -> dict[str, Any]:
+    """Import a player's Tenhou replay links/IDs (from web bookmarklet or paste), fetch official .mjlog XMLs, and compute full stats + official links."""
+    blob = "\n".join(raw_logs) if isinstance(raw_logs, list) else str(raw_logs or "")
+    new_ids = extract_all_tenhou_log_ids(blob)
+    if not new_ids:
+        raise ValueError("未检测到有效的天凤牌谱链接或 ID（格式如 2026120123gm-0089-0000-97be1e36）")
+
+    name = tenhou_name.strip()
+    accounts = load_saved_accounts()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existing = next(
+        (a for a in accounts if a.get("platform") == "tenhou" and (str(a.get("external_id", "")).lower() == name.lower() or str(a.get("nickname", "")).lower() == name.lower())),
+        None,
+    )
+    if existing is None:
+        # Try syncing Nodocchi first to get full historical match counts, else create mjlog-backed account
+        try:
+            existing = await add_or_sync_tenhou_account(name, label=label)
+            accounts = load_saved_accounts()
+            existing = next(a for a in accounts if a["id"] == existing["id"])
+        except Exception:
+            existing = {
+                "id": f"th_{uuid.uuid4().hex[:8]}",
+                "platform": "tenhou",
+                "source_type": "tenhou_mjlog",
+                "external_id": name,
+                "nickname": name,
+                "label": label.strip() or name,
+                "level_label": "天凤牌谱同步",
+                "profile_url": f"https://nodocchi.moe/tenhoulog/#!&name={urllib.parse.quote(name, safe='')}",
+                "enabled": True,
+                "saved_log_ids": [],
+                "stats": {"total_matches": 0, "rank_counts": [0, 0, 0, 0], "rank_avg_scores": [0, 0, 0, 0], "avg_rank": 0.0, "total_kyokus": 0, "has_hand_stats": False},
+                "recent_matches": [],
+            }
+            accounts.append(existing)
+
+    merged_logs: list[str] = []
+    for lid in new_ids + list(existing.get("saved_log_ids") or []):
+        if lid and lid not in merged_logs:
+            merged_logs.append(lid)
+    existing["saved_log_ids"] = merged_logs[:120]
+    await _enrich_tenhou_account_with_mjlogs(existing, merged_logs)
+
+    # If account had no Nodocchi match counts, compute match counts from parsed mjlogs directly
+    if existing.get("source_type") == "tenhou_mjlog" or int(existing.get("stats", {}).get("total_matches", 0)) == 0:
+        rms = existing.get("recent_matches") or []
+        rc = [0, 0, 0, 0]
+        rsum = [0, 0, 0, 0]
+        for m in rms:
+            r = int(m.get("rank", 0))
+            if 1 <= r <= 4:
+                rc[r - 1] += 1
+                rsum[r - 1] += int(m.get("score", 25000))
+        tot = sum(rc)
+        existing["stats"]["total_matches"] = tot
+        existing["stats"]["rank_counts"] = rc
+        existing["stats"]["rank_avg_scores"] = [round(rsum[i] / rc[i]) if rc[i] > 0 else 0 for i in range(4)]
+        existing["stats"]["avg_rank"] = round(sum((i + 1) * c for i, c in enumerate(rc)) / tot, 3) if tot > 0 else 0.0
+
+    existing["last_synced_at"] = now_str
+    save_accounts(accounts)
+    return existing
+
+
+def import_majsoul_client_sync(payload: dict[str, Any]) -> dict[str, Any]:
+    """Ingest official Majsoul web client JSON (`fetchAccountInfo` + `fetchAccountStatisticInfo`) covering ALL rooms including Bronze & Silver."""
+    account_id = int(payload.get("account_id") or payload.get("account", {}).get("account_id") or 0)
+    nickname = str(payload.get("nickname") or payload.get("account", {}).get("nickname") or "").strip()
+    if not nickname and account_id <= 0:
+        raise ValueError("同步数据中缺少雀魂 account_id 或 nickname")
+
+    acct_info = payload.get("account") or {}
+    lvl_obj = payload.get("level") or acct_info.get("level") or {}
+    lid = int(lvl_obj.get("id", 0) or 0)
+    cur_pt = max(0, int(lvl_obj.get("score", 0) or 0))
+    level_label = majsoul_level_label(lid) if lid else str(payload.get("level_label") or "雀魂网页同步")
+
+    # Parse `detail_data` (AccountDetailStatisticV2) -> rank_statistic -> total_statistic
+    detail = payload.get("detail_data") or payload.get("statistic", {}).get("detail_data") or {}
+    rank_stat = detail.get("rank_statistic") or {}
+    total_stat = rank_stat.get("total_statistic") or {}
+    all_games = total_stat.get("all_games") or rank_stat.get("total_played_liqi") or {}
+    round_stat = total_stat.get("round_statistic") or {}
+
+    # Try extracting 1/2/3/4 placements from multiple known Majsoul protobuf JSON layouts
+    rank_counts = [0, 0, 0, 0]
+    total_matches = 0
+    if isinstance(all_games, dict) and all_games.get("positions"):
+        pos = all_games["positions"]
+        for i in range(min(4, len(pos))):
+            rank_counts[i] = int(pos[i] or 0)
+        total_matches = sum(rank_counts)
+    elif isinstance(total_stat.get("count"), int) and total_stat.get("count", 0) > 0:
+        total_matches = int(total_stat["count"])
+        pos = total_stat.get("positions") or total_stat.get("rank_counts") or []
+        for i in range(min(4, len(pos))):
+            rank_counts[i] = int(pos[i] or 0)
+
+    # Fallback: sum `statistic_data` array for 4-player ranked (mahjong_category == 1, game_category == 2)
+    stat_list = payload.get("statistic_data") or payload.get("statistic", {}).get("statistic_data") or []
+    if sum(rank_counts) == 0 and isinstance(stat_list, list):
+        for item in stat_list:
+            cat = int(item.get("mahjong_category", 1) or 1)
+            gcat = int(item.get("game_category", 2) or 2)
+            if cat != 1 or gcat != 2:
+                continue
+            gdata = item.get("game_final_position") or item.get("positions") or []
+            if len(gdata) >= 4:
+                for i in range(4):
+                    rank_counts[i] += int(gdata[i] or 0)
+            st_inner = item.get("statistic") or {}
+            if sum(rank_counts) == 0 and isinstance(st_inner, dict):
+                # Majsoul statistic_data sometimes stores `count` + `final_position_counts`
+                fpc = st_inner.get("final_position_counts") or []
+                for i in range(min(4, len(fpc))):
+                    rank_counts[i] += int(fpc[i] or 0)
+        total_matches = sum(rank_counts)
+
+    # Also accept direct pre-normalized fields if the bookmarklet computed them cleanly
+    if sum(rank_counts) == 0 and isinstance(payload.get("rank_counts"), list) and len(payload["rank_counts"]) == 4:
+        rank_counts = [int(x or 0) for x in payload["rank_counts"]]
+        total_matches = sum(rank_counts)
+
+    total_matches = max(total_matches, int(payload.get("total_matches", 0) or 0))
+    rsum = sum(rank_counts)
+    avg_rank = round(sum((i + 1) * c for i, c in enumerate(rank_counts)) / rsum, 3) if rsum > 0 else float(payload.get("avg_rank", 0) or 0)
+
+    # Extract hand-level stats from `round_statistic` or top-level normalized keys
+    def _num(obj: dict[str, Any], *keys: str, scale100: bool = False) -> float:
+        for k in keys:
+            if k in obj and obj[k] is not None:
+                v = float(obj[k])
+                if scale100 and 0 < v <= 1.0:
+                    return round(v * 100.0, 2)
+                return round(v, 2)
+        return 0.0
+
+    total_kyokus = int(round_stat.get("total_round_count") or round_stat.get("count") or payload.get("total_kyokus") or 0)
+    win_rate = _num(round_stat, "agari_rate", "win_rate", scale100=True) or _num(payload, "win_rate", scale100=True)
+    deal_in_rate = _num(round_stat, "houjuu_rate", "fangchong_rate", "deal_in_rate", scale100=True) or _num(payload, "deal_in_rate", scale100=True)
+    riichi_rate = _num(round_stat, "riichi_rate", "lizhi_rate", scale100=True) or _num(payload, "riichi_rate", scale100=True)
+    call_rate = _num(round_stat, "fulu_rate", "call_rate", scale100=True) or _num(payload, "call_rate", scale100=True)
+    tsumo_share = _num(round_stat, "zimo_rate", "tsumo_rate", scale100=True) or _num(payload, "tsumo_share", scale100=True)
+    draw_tenpai = _num(round_stat, "liuju_tingpai_rate", "draw_tenpai_rate", scale100=True) or _num(payload, "draw_tenpai_rate", scale100=True)
+    riichi_win = _num(round_stat, "lizhi_hule_rate", "riichi_win_rate", scale100=True) or _num(payload, "riichi_win_rate", scale100=True)
+    avg_win_pts = int(round(_num(round_stat, "avg_agari_score", "he_avg_score", "avg_win_points") or _num(payload, "avg_win_points")))
+    avg_di_pts = int(round(_num(round_stat, "avg_houjuu_score", "fangchong_avg_score", "avg_deal_in_points") or _num(payload, "avg_deal_in_points")))
+    avg_win_turn = _num(round_stat, "avg_agari_turn", "he_avg_xun", "avg_win_turn") or _num(payload, "avg_win_turn")
+    bust_rate = _num(total_stat, "negative_rate", "bust_rate", scale100=True) or _num(payload, "bust_rate", scale100=True)
+
+    # Compute from counts inside round_statistic if rates weren't direct
+    if total_kyokus > 0:
+        if win_rate == 0 and round_stat.get("agari_count"):
+            win_rate = round(float(round_stat["agari_count"]) / total_kyokus * 100.0, 2)
+        if deal_in_rate == 0 and round_stat.get("houjuu_count"):
+            deal_in_rate = round(float(round_stat["houjuu_count"]) / total_kyokus * 100.0, 2)
+        if riichi_rate == 0 and round_stat.get("riichi_count"):
+            riichi_rate = round(float(round_stat["riichi_count"]) / total_kyokus * 100.0, 2)
+        if call_rate == 0 and round_stat.get("fulu_count"):
+            call_rate = round(float(round_stat["fulu_count"]) / total_kyokus * 100.0, 2)
+    elif (win_rate > 0 or deal_in_rate > 0) and total_matches > 0:
+        total_kyokus = total_matches * 9
+
+    accounts = load_saved_accounts()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ext_key = str(account_id) if account_id > 0 else nickname
+    acc_id = f"mscli_{ext_key}"
+    existing = next((a for a in accounts if a.get("id") == acc_id), None)
+    if existing is None:
+        existing = {
+            "id": acc_id,
+            "platform": "majsoul",
+            "source_type": "majsoul_client",
+            "external_id": ext_key,
+            "enabled": True,
+        }
+        accounts.append(existing)
+
+    existing["nickname"] = nickname or f"UID-{ext_key}"
+    existing["label"] = str(payload.get("label") or existing.get("label") or f"{existing['nickname']}(网页全房)").strip()
+    existing["level_id"] = lid
+    existing["level_label"] = f"{level_label} · 网页全房"
+    existing["rank_id"] = MAJSOUL_LEVEL_ID_MAP.get(lid, "")
+    existing["current_pt"] = cur_pt
+    existing["last_synced_at"] = now_str
+    existing["stats"] = {
+        "total_matches": total_matches,
+        "total_kyokus": total_kyokus,
+        "has_hand_stats": total_kyokus > 0 and (win_rate > 0 or deal_in_rate > 0),
+        "rank_counts": rank_counts,
+        "rank_avg_scores": [0, 0, 0, 0],
+        "avg_rank": avg_rank,
+        "bust_rate": bust_rate,
+        "wins": int(round(total_kyokus * win_rate / 100.0)),
+        "deal_ins": int(round(total_kyokus * deal_in_rate / 100.0)),
+        "riichi_kyokus": int(round(total_kyokus * riichi_rate / 100.0)),
+        "call_kyokus": int(round(total_kyokus * call_rate / 100.0)),
+        "draw_kyokus": int(round(total_kyokus * 0.13)),
+        "win_rate": win_rate,
+        "tsumo_share": tsumo_share,
+        "deal_in_rate": deal_in_rate,
+        "riichi_rate": riichi_rate,
+        "call_rate": call_rate,
+        "avg_win_points": avg_win_pts,
+        "avg_deal_in_points": avg_di_pts,
+        "avg_win_turn": avg_win_turn,
+        "draw_tenpai_rate": draw_tenpai,
+        "riichi_win_rate": riichi_win,
+        "win_efficiency": int(round(win_rate / 100.0 * avg_win_pts)),
+        "dealin_loss_ev": int(round(deal_in_rate / 100.0 * avg_di_pts)),
+        "net_point_efficiency": int(round(win_rate / 100.0 * avg_win_pts - deal_in_rate / 100.0 * avg_di_pts)),
+    }
+    existing["recent_matches"] = payload.get("recent_matches") or existing.get("recent_matches") or []
     save_accounts(accounts)
     return existing
 

@@ -198,6 +198,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  syncTenhouLogs: (payload: { tenhou_name: string; log_urls: string[] | string; label?: string }) =>
+    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/tenhou-logs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncMajsoulClientJson: (payload: Record<string, unknown>) =>
+    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/majsoul-client-sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importTenhouReplay: (url: string, playerName?: string) =>
+    jsonFetch<{ replay_id: string; meta: Record<string, unknown> }>('/api/replays/import-tenhou', {
+      method: 'POST',
+      body: JSON.stringify({ url, player_name: playerName }),
+    }),
   saveManualAccount: (payload: Record<string, unknown>) =>
     jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/manual', {
       method: 'POST',

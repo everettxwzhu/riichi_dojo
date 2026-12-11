@@ -53,9 +53,35 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({ onOpenReview, onOpenTrai
   const [loading, setLoading] = useState(true);
   const [scope, setScope] = useState<ScopeKey>('all');
   const [showBindModal, setShowBindModal] = useState(false);
+  const [bindInitialTab, setBindInitialTab] = useState<'majsoul' | 'tenhou' | 'manual'>('majsoul');
+  const [bindTenhouName, setBindTenhouName] = useState('');
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState('');
+  const [onlyLinkedMatches, setOnlyLinkedMatches] = useState(false);
+  const [importingUrl, setImportingUrl] = useState<string | null>(null);
+  const [quickTenhouUrl, setQuickTenhouUrl] = useState('');
+
+  const openBindModal = (tab: 'majsoul' | 'tenhou' | 'manual' = 'majsoul', tenhouName = '') => {
+    setBindInitialTab(tab);
+    setBindTenhouName(tenhouName);
+    setShowBindModal(true);
+  };
+
+  const handleImportTenhouToReview = async (url: string, playerName?: string) => {
+    if (!url.trim()) return;
+    setImportingUrl(url);
+    setSyncNotice('');
+    try {
+      const res = await api.importTenhouReplay(url.trim(), playerName);
+      setQuickTenhouUrl('');
+      onOpenReview(res.replay_id);
+    } catch (ex) {
+      setSyncNotice(`导入天凤牌谱失败：${ex instanceof Error ? ex.message : String(ex)}`);
+    } finally {
+      setImportingUrl(null);
+    }
+  };
 
   // Goal editor state
   const [goalPlatform, setGoalPlatform] = useState<'tenhou' | 'majsoul'>('majsoul');
@@ -222,7 +248,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({ onOpenReview, onOpenTrai
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowBindModal(true)}
+                onClick={() => openBindModal('majsoul')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 shadow cursor-pointer"
               >
                 <Link2 className="w-3.5 h-3.5" />
@@ -757,7 +783,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({ onOpenReview, onOpenTrai
             </div>
             <button
               type="button"
-              onClick={() => setShowBindModal(true)}
+              onClick={() => openBindModal('majsoul')}
               className="px-3 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer"
             >
               + 添加雀魂 / 天凤账号
@@ -797,14 +823,42 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({ onOpenReview, onOpenTrai
                         )}
                       </td>
                       <td className="py-2.5 px-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${badge.cls}`}>{badge.label}</span>
                           <span className="font-bold">{acc.label}</span>
                           {acc.source_type === 'manual' && (
                             <span className="text-[10px] px-1 rounded bg-white/10 text-stone-300">手动</span>
                           )}
+                          {acc.source_type === 'majsoul_client' && (
+                            <span className="text-[10px] px-1 rounded bg-emerald-500/20 text-emerald-300">网页全房</span>
+                          )}
+                          {acc.profile_url && (
+                            <a
+                              href={acc.profile_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/30"
+                              title="打开 Nodocchi 官方战绩页"
+                            >
+                              Nodocchi
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          )}
                         </div>
-                        <div className="text-[10px] text-stone-500 mt-0.5">同步：{acc.last_synced_at || '—'}</div>
+                        <div className="text-[10px] text-stone-500 mt-0.5 flex items-center gap-2">
+                          <span>同步：{acc.last_synced_at || '—'}</span>
+                          {acc.platform === 'tenhou' && (
+                            <button
+                              type="button"
+                              onClick={() => openBindModal('tenhou', acc.nickname || acc.external_id)}
+                              className="text-sky-400 hover:text-sky-300 underline cursor-pointer"
+                            >
+                              {acc.parsed_mjlog_count && acc.parsed_mjlog_count > 0
+                                ? `已解析 ${acc.parsed_mjlog_count} 份 .mjlog（继续同步）`
+                                : '导入 .mjlog 补齐官链与局内数据'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2 text-amber-200 font-semibold">{acc.level_label || '—'}</td>
                       <td className="py-2.5 px-2 text-right font-mono">
@@ -857,97 +911,163 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({ onOpenReview, onOpenTrai
         </div>
 
         {/* ==================== 5. UNIFIED RECENT MATCHES ==================== */}
-        <div className="bg-[#0d1d19]/92 border border-white/10 rounded-2xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
+        <div className="bg-[#0d1d19]/92 border border-white/10 rounded-2xl p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-white">
               <Award className="w-4 h-4 text-amber-400" />
-              跨平台近期对局流（本地牌谱点开即 AI 复盘，天凤牌谱直达官链）
+              跨平台近期对局流（本地牌谱点开即 AI 复盘 · 天凤牌谱直达官链 & 一键导入 Mortal）
             </div>
-            <span className="text-[11px] text-stone-400">显示最近 {stats.recent_matches.length} 场</span>
+            <div className="flex items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setOnlyLinkedMatches(false)}
+                className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                  !onlyLinkedMatches ? 'bg-emerald-600 border-emerald-400 text-white font-bold' : 'bg-black/30 border-white/10 text-stone-300'
+                }`}
+              >
+                全部（{stats.recent_matches.length}）
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyLinkedMatches(true)}
+                className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                  onlyLinkedMatches ? 'bg-sky-600 border-sky-400 text-white font-bold' : 'bg-black/30 border-white/10 text-stone-300'
+                }`}
+              >
+                仅看有牌谱/官链（{stats.recent_matches.filter((m) => Boolean(m.replay_id || m.external_url)).length}）
+              </button>
+            </div>
           </div>
 
-          {stats.recent_matches.length === 0 ? (
-            <div className="text-xs text-stone-400 py-6 text-center">
-              暂无对局记录。你可以在本地开打，或点击右上角「绑定雀魂 / 天凤账号」拉取真实战绩！
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {stats.recent_matches.slice(0, 16).map((m, idx) => {
-                const badge = SOURCE_BADGE[m.source] || SOURCE_BADGE.local;
-                const isLocal = m.source === 'local' && Boolean(m.replay_id);
-                const content = (
-                  <>
-                    <div>
-                      <div className="flex items-center gap-1.5 font-semibold text-stone-100">
-                        <span className={`px-1.5 py-0.2 rounded text-[10px] border ${badge.cls}`}>{badge.label}</span>
-                        <span>{m.account_label}</span>
-                        <span className="text-stone-400">· {m.room_label}</span>
-                      </div>
-                      <div className="text-[11px] text-stone-400 mt-0.5">{m.created_at}</div>
-                    </div>
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded font-bold ${
-                          m.rank === 1
-                            ? 'bg-amber-500/25 text-amber-300'
-                            : m.rank === 4
-                              ? 'bg-red-500/25 text-red-300'
-                              : 'bg-white/10 text-stone-200'
-                        }`}
-                      >
-                        第 {m.rank} 位
-                      </span>
-                      <span className="font-mono font-bold text-stone-200">{m.score.toLocaleString()}</span>
-                      {isLocal ? (
-                        <History className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : m.external_url ? (
-                        <ExternalLink className="w-3.5 h-3.5 text-sky-400" />
-                      ) : null}
-                    </div>
-                  </>
-                );
+          {/* Quick 1-click Tenhou replay URL -> Mortal AI Review bar */}
+          <div className="flex flex-wrap items-center gap-2 bg-black/25 border border-white/10 rounded-xl px-3 py-2 text-xs">
+            <span className="text-sky-300 font-semibold shrink-0">天凤牌谱直导 AI 复盘：</span>
+            <input
+              type="text"
+              value={quickTenhouUrl}
+              onChange={(e) => setQuickTenhouUrl(e.target.value)}
+              placeholder="粘贴任意天凤牌谱链接或 ID（如 https://tenhou.net/0/?log=...），自动下载 .mjlog 并用 Mortal 复盘"
+              className="flex-1 min-w-[220px] bg-black/40 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white font-mono"
+            />
+            <button
+              type="button"
+              disabled={!quickTenhouUrl.trim() || importingUrl !== null}
+              onClick={() => handleImportTenhouToReview(quickTenhouUrl, stats.accounts.find((a) => a.platform === 'tenhou')?.nickname)}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold cursor-pointer shrink-0"
+            >
+              {importingUrl === quickTenhouUrl ? '下载解析中…' : '导入并复盘'}
+            </button>
+          </div>
 
-                if (isLocal && m.replay_id) {
+          {(() => {
+            const visibleMatches = (
+              onlyLinkedMatches
+                ? stats.recent_matches.filter((m) => Boolean(m.replay_id || m.external_url))
+                : stats.recent_matches
+            ).slice(0, 24);
+            if (visibleMatches.length === 0) {
+              return (
+                <div className="text-xs text-stone-400 py-6 text-center">
+                  {onlyLinkedMatches
+                    ? '暂无带公开牌谱链接的对局（天凤官方仅向 Nodocchi 公开凤凰桌和役满局；点上方账号行的「导入 .mjlog」可一键补齐你的上级/特上桌官链）。'
+                    : '暂无对局记录。你可以在本地开打，或点击右上角「绑定雀魂 / 天凤账号」拉取真实战绩！'}
+                </div>
+              );
+            }
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {visibleMatches.map((m, idx) => {
+                  const badge = SOURCE_BADGE[m.source] || SOURCE_BADGE.local;
+                  const isLocal = m.source === 'local' && Boolean(m.replay_id);
+                  const isTenhouWithUrl = m.source === 'tenhou' && Boolean(m.external_url);
+                  const isTenhouNoUrl = m.source === 'tenhou' && !m.external_url;
                   return (
-                    <button
+                    <div
                       key={`${m.match_id}_${idx}`}
-                      type="button"
-                      onClick={() => onOpenReview(m.replay_id!)}
-                      className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-black/30 hover:bg-white/5 border border-white/10 text-xs text-left cursor-pointer"
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/10 text-xs"
                     >
-                      {content}
-                    </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-semibold text-stone-100 truncate">
+                          <span className={`px-1.5 py-0.2 rounded text-[10px] border shrink-0 ${badge.cls}`}>{badge.label}</span>
+                          <span className="truncate">{m.account_label}</span>
+                          <span className="text-stone-400 shrink-0">· {m.room_label}</span>
+                        </div>
+                        <div className="text-[11px] text-stone-400 mt-0.5">{m.created_at}</div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded font-bold ${
+                            m.rank === 1
+                              ? 'bg-amber-500/25 text-amber-300'
+                              : m.rank === 4
+                                ? 'bg-red-500/25 text-red-300'
+                                : 'bg-white/10 text-stone-200'
+                          }`}
+                        >
+                          第 {m.rank} 位
+                        </span>
+                        <span className="font-mono font-bold text-stone-200">{m.score.toLocaleString()}</span>
+
+                        {isLocal && m.replay_id && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenReview(m.replay_id!)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            <History className="w-3 h-3" />
+                            AI 复盘
+                          </button>
+                        )}
+
+                        {isTenhouWithUrl && m.external_url && (
+                          <div className="inline-flex items-center gap-1">
+                            <a
+                              href={m.external_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-[10px] font-bold text-white"
+                              title="在新标签页打开天凤官方牌谱回放"
+                            >
+                              官链
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                            <button
+                              type="button"
+                              disabled={importingUrl !== null}
+                              onClick={() => handleImportTenhouToReview(m.external_url!, m.account_label)}
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 disabled:opacity-40 text-[10px] font-bold text-white cursor-pointer"
+                              title="自动下载官方 .mjlog 并用 Mortal 复盘"
+                            >
+                              {importingUrl === m.external_url ? '导入中…' : 'Mortal 复盘'}
+                            </button>
+                          </div>
+                        )}
+
+                        {isTenhouNoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => openBindModal('tenhou', m.account_label)}
+                            className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-sky-500/20 border border-white/10 text-[10px] text-stone-400 hover:text-sky-300 cursor-pointer"
+                            title="天凤官方不向 Nodocchi 公开非凤凰桌常规牌谱，点击可通过网页脚本或粘贴补齐官链"
+                          >
+                            补齐官链
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   );
-                }
-                if (m.external_url) {
-                  return (
-                    <a
-                      key={`${m.match_id}_${idx}`}
-                      href={m.external_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-black/30 hover:bg-white/5 border border-white/10 text-xs text-left"
-                    >
-                      {content}
-                    </a>
-                  );
-                }
-                return (
-                  <div
-                    key={`${m.match_id}_${idx}`}
-                    className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/10 text-xs"
-                  >
-                    {content}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                })}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
       {showBindModal && (
         <AccountSyncModal
+          initialTab={bindInitialTab}
+          defaultTenhouName={bindTenhouName}
           onClose={() => setShowBindModal(false)}
           onChanged={() => loadStats(scope)}
         />

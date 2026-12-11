@@ -454,11 +454,13 @@ export interface CareerGoalReport {
 export interface LinkedAccountSummary {
   id: string;
   platform: 'local' | 'majsoul' | 'tenhou';
-  source_type: 'local' | 'amae_koromo' | 'nodocchi' | 'manual';
+  source_type: 'local' | 'amae_koromo' | 'majsoul_client' | 'nodocchi' | 'tenhou_mjlog' | 'manual';
   label: string;
   nickname: string;
   external_id: string;
   level_label: string;
+  profile_url?: string;
+  parsed_mjlog_count?: number;
   current_pt?: number | null;
   rate_4p?: number | null;
   enabled: boolean;

@@ -661,6 +661,8 @@ def compute_career_stats(
             "nickname": entry.get("nickname") or "",
             "external_id": entry.get("external_id") or "",
             "level_label": entry.get("level_label") or "",
+            "profile_url": entry.get("profile_url") or "",
+            "parsed_mjlog_count": int(entry.get("parsed_mjlog_count") or 0),
             "current_pt": entry.get("current_pt"),
             "rate_4p": entry.get("rate_4p"),
             "enabled": bool(entry.get("enabled", True)),
