@@ -989,25 +989,40 @@ def add_or_update_manual_account(payload: dict[str, Any]) -> dict[str, Any]:
         platform = "majsoul"
 
     existing = next((a for a in accounts if a.get("id") == acc_id), None)
+    # Reuse existing account if same platform + nickname for seamless screenshot refreshes
+    nick_clean = str(payload.get("nickname") or "未命名账号").strip()
+    if existing is None and nick_clean:
+        existing = next(
+            (a for a in accounts if a.get("platform") == platform and a.get("source_type") in ("manual", "screenshot_ocr") and str(a.get("nickname", "")).strip() == nick_clean),
+            None,
+        )
+    src_type = str(payload.get("source_type") or "manual")
+    if src_type not in ("manual", "screenshot_ocr"):
+        src_type = "manual"
     if existing is None:
         existing = {
             "id": acc_id,
             "platform": platform,
-            "source_type": "manual",
+            "source_type": src_type,
             "external_id": acc_id,
             "enabled": True,
         }
         accounts.append(existing)
+    else:
+        existing["source_type"] = src_type
 
-    r1 = max(0, int(payload.get("rank1", 0)))
-    r2 = max(0, int(payload.get("rank2", 0)))
-    r3 = max(0, int(payload.get("rank3", 0)))
-    r4 = max(0, int(payload.get("rank4", 0)))
+    r1 = max(0, int(payload.get("rank1", 0) or 0))
+    r2 = max(0, int(payload.get("rank2", 0) or 0))
+    r3 = max(0, int(payload.get("rank3", 0) or 0))
+    r4 = max(0, int(payload.get("rank4", 0) or 0))
     total_matches = r1 + r2 + r3 + r4
-    if total_matches == 0 and int(payload.get("total_matches", 0)) > 0:
+    if total_matches == 0 and int(payload.get("total_matches", 0) or 0) > 0:
         total_matches = int(payload["total_matches"])
+        rr = [float(payload.get(f"rank{i}_rate", 0) or 0) for i in range(1, 5)]
+        if sum(rr) > 50.0:
+            r1, r2, r3, r4 = _distribute_counts(total_matches, [x / 100.0 for x in rr])
     avg_rank = (
-        round((r1 * 1 + r2 * 2 + r3 * 3 + r4 * 4) / total_matches, 3)
+        round((r1 * 1 + r2 * 2 + r3 * 3 + r4 * 4) / (r1 + r2 + r3 + r4), 3)
         if (r1 + r2 + r3 + r4) > 0
         else float(payload.get("avg_rank", 0) or 0)
     )
@@ -1021,10 +1036,12 @@ def add_or_update_manual_account(payload: dict[str, Any]) -> dict[str, Any]:
 
     riichi_rate = float(payload.get("riichi_rate", 0) or 0)
     call_rate = float(payload.get("call_rate", 0) or 0)
+    tsumo_share = float(payload.get("tsumo_share", 0) or 0)
     avg_win_pts = int(round(float(payload.get("avg_win_points", 0) or 0)))
     avg_dealin_pts = int(round(float(payload.get("avg_deal_in_points", 0) or 0)))
     draw_tenpai_rate = float(payload.get("draw_tenpai_rate", 0) or 0)
     riichi_win_rate = float(payload.get("riichi_win_rate", 0) or 0)
+    avg_win_turn = float(payload.get("avg_win_turn", 0) or 0)
 
     wins_est = int(round(total_kyokus * win_rate / 100.0))
     di_est = int(round(total_kyokus * deal_in_rate / 100.0))
@@ -1032,9 +1049,13 @@ def add_or_update_manual_account(payload: dict[str, Any]) -> dict[str, Any]:
     calls_est = int(round(total_kyokus * call_rate / 100.0))
 
     existing["platform"] = platform
-    existing["nickname"] = str(payload.get("nickname") or "未命名账号").strip()
+    existing["nickname"] = nick_clean
     existing["label"] = str(payload.get("label") or existing["nickname"]).strip()
-    existing["level_label"] = str(payload.get("level_label") or ("银之间/手动" if platform == "majsoul" else "天凤/手动")).strip()
+    existing["level_label"] = str(payload.get("level_label") or ("截图同步" if src_type == "screenshot_ocr" else "手动快照")).strip()
+    if payload.get("rank_id"):
+        existing["rank_id"] = str(payload["rank_id"])
+    if payload.get("current_pt") is not None:
+        existing["current_pt"] = max(0, int(payload["current_pt"]))
     existing["stats"] = {
         "total_matches": total_matches,
         "total_kyokus": total_kyokus,
@@ -1049,18 +1070,20 @@ def add_or_update_manual_account(payload: dict[str, Any]) -> dict[str, Any]:
         "call_kyokus": calls_est,
         "draw_kyokus": int(round(total_kyokus * 0.13)),
         "win_rate": win_rate,
+        "tsumo_share": tsumo_share,
         "deal_in_rate": deal_in_rate,
         "riichi_rate": riichi_rate,
         "call_rate": call_rate,
         "avg_win_points": avg_win_pts,
         "avg_deal_in_points": avg_dealin_pts,
+        "avg_win_turn": avg_win_turn,
         "draw_tenpai_rate": draw_tenpai_rate,
         "riichi_win_rate": riichi_win_rate,
         "win_efficiency": int(round(win_rate / 100.0 * avg_win_pts)),
         "dealin_loss_ev": int(round(deal_in_rate / 100.0 * avg_dealin_pts)),
         "net_point_efficiency": int(round(win_rate / 100.0 * avg_win_pts - deal_in_rate / 100.0 * avg_dealin_pts)),
     }
-    existing["recent_matches"] = []
+    existing["recent_matches"] = existing.get("recent_matches") or []
     existing["last_synced_at"] = now_str
     save_accounts(accounts)
     return existing

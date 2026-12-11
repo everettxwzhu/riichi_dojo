@@ -217,6 +217,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  ocrStatsScreenshots: (images: string[], platformHint = 'majsoul') =>
+    jsonFetch<{ parsed: Record<string, unknown> }>('/api/stats/ocr-screenshot', {
+      method: 'POST',
+      body: JSON.stringify({ images, platform_hint: platformHint }),
+    }),
   importTenhouReplay: (url: string, playerName?: string) =>
     jsonFetch<{ replay_id: string; meta: Record<string, unknown> }>('/api/replays/import-tenhou', {
       method: 'POST',

@@ -31,6 +31,7 @@ from backend.game_manager import GameManager, mask_event_for_player
 from backend.llm_protocol import build_rdmp_packet
 from backend.models import GameConfig
 from backend.reviewer import delete_replay, import_mjai_jsonl, list_replays, load_replay_raw, reconstruct_replay_frames, run_ai_review
+from backend.screenshot_ocr import ocr_screenshots_base64
 from backend.stats import compute_career_stats
 from backend.tenhou_mjlog import import_tenhou_url_as_local_replay
 from backend.training import (
@@ -481,25 +482,41 @@ class TenhouBindRequest(BaseModel):
 
 class ManualAccountRequest(BaseModel):
     id: Optional[str] = None
+    source_type: str = "manual"
     platform: str = "majsoul"
     nickname: str
     label: str = ""
     level_label: str = ""
+    rank_id: str = ""
+    current_pt: Optional[int] = None
     rank1: int = 0
     rank2: int = 0
     rank3: int = 0
     rank4: int = 0
+    rank1_rate: float = 0.0
+    rank2_rate: float = 0.0
+    rank3_rate: float = 0.0
+    rank4_rate: float = 0.0
     total_matches: int = 0
     total_kyokus: int = 0
+    avg_rank: float = 0.0
     win_rate: float = 0.0
     deal_in_rate: float = 0.0
     riichi_rate: float = 0.0
     call_rate: float = 0.0
+    tsumo_share: float = 0.0
     avg_win_points: int = 0
     avg_deal_in_points: int = 0
+    avg_win_turn: float = 0.0
     draw_tenpai_rate: float = 0.0
     riichi_win_rate: float = 0.0
     bust_rate: float = 0.0
+    sync_goal: bool = False
+
+
+class ScreenshotOcrRequest(BaseModel):
+    images: list[str]
+    platform_hint: str = "majsoul"
 
 
 class AccountPatchRequest(BaseModel):
@@ -635,9 +652,33 @@ async def sync_majsoul_from_web_client(payload: dict[str, Any]) -> dict[str, Any
         raise HTTPException(status_code=500, detail=f"解析雀魂网页同步数据失败: {e}")
 
 
+@app.post("/api/stats/ocr-screenshot")
+async def ocr_stats_screenshot(req: ScreenshotOcrRequest) -> dict[str, Any]:
+    try:
+        parsed = await ocr_screenshots_base64(req.images, platform_hint=req.platform_hint)
+        return {"parsed": parsed}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"截图 OCR 识别失败: {e}")
+
+
 @app.post("/api/stats/accounts/manual")
 async def save_manual_account(req: ManualAccountRequest) -> dict[str, Any]:
     acc = add_or_update_manual_account(req.model_dump())
+    if req.sync_goal and req.rank_id:
+        from backend.rank_goals import MAJSOUL_RANKS, TENHOU_RANKS
+        plat = "tenhou" if req.platform == "tenhou" else "majsoul"
+        lst = TENHOU_RANKS if plat == "tenhou" else MAJSOUL_RANKS
+        cur = next((r for r in lst if r.id == req.rank_id), None)
+        if cur:
+            nxt = next((r for r in lst if r.order > cur.order), lst[-1])
+            save_career_goal({
+                "platform": plat,
+                "current_rank_id": cur.id,
+                "target_rank_id": nxt.id,
+                "current_pt": req.current_pt if req.current_pt is not None else cur.init_pt,
+            })
     return {"account": acc}
 
 

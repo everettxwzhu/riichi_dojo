@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
+  Camera,
   Check,
   CloudDownload,
   Copy,
@@ -8,11 +9,13 @@ import {
   Link2,
   Plus,
   Search,
+  Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import { buildMajsoulBookmarklet, buildTenhouBookmarklet } from '../bookmarklets';
+import { buildTenhouBookmarklet } from '../bookmarklets';
 import type { MajsoulSearchHit } from '../types';
 
 interface AccountSyncModalProps {
@@ -24,27 +27,70 @@ interface AccountSyncModalProps {
 
 type BindTab = 'majsoul' | 'tenhou' | 'manual';
 
+interface OcrParsedFields {
+  platform: 'majsoul' | 'tenhou';
+  nickname: string;
+  level_label: string;
+  rank_id: string;
+  current_pt: string;
+  total_matches: string;
+  rank1_rate: string;
+  rank2_rate: string;
+  rank3_rate: string;
+  rank4_rate: string;
+  avg_rank: string;
+  win_rate: string;
+  deal_in_rate: string;
+  riichi_rate: string;
+  call_rate: string;
+  tsumo_share: string;
+  avg_win_points: string;
+  avg_deal_in_points: string;
+  draw_tenpai_rate: string;
+  riichi_win_rate: string;
+  bust_rate: string;
+  avg_win_turn: string;
+}
+
+const EMPTY_OCR: OcrParsedFields = {
+  platform: 'majsoul',
+  nickname: '',
+  level_label: '',
+  rank_id: '',
+  current_pt: '',
+  total_matches: '',
+  rank1_rate: '',
+  rank2_rate: '',
+  rank3_rate: '',
+  rank4_rate: '',
+  avg_rank: '',
+  win_rate: '',
+  deal_in_rate: '',
+  riichi_rate: '',
+  call_rate: '',
+  tsumo_share: '',
+  avg_win_points: '',
+  avg_deal_in_points: '',
+  draw_tenpai_rate: '',
+  riichi_win_rate: '',
+  bust_rate: '',
+  avg_win_turn: '',
+};
+
 interface DraggableBookmarkletProps {
   href: string;
   label: string;
-  accent: 'emerald' | 'sky';
   onTip: (msg: string) => void;
 }
 
-const DraggableBookmarklet: React.FC<DraggableBookmarkletProps> = ({ href, label, accent, onTip }) => {
+const DraggableBookmarklet: React.FC<DraggableBookmarkletProps> = ({ href, label, onTip }) => {
   const linkRef = useRef<HTMLAnchorElement | null>(null);
 
-  // Set javascript: URI via DOM ref to avoid React's javascript: URL warning while keeping native browser drag-to-bookmarks!
   useEffect(() => {
     if (linkRef.current) {
       linkRef.current.setAttribute('href', href);
     }
   }, [href]);
-
-  const cls =
-    accent === 'emerald'
-      ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 border-emerald-300/70 text-white shadow-emerald-950/60'
-      : 'bg-gradient-to-r from-sky-600 to-cyan-600 hover:from-sky-500 hover:to-cyan-500 border-sky-300/70 text-white shadow-sky-950/60';
 
   return (
     <a
@@ -52,9 +98,9 @@ const DraggableBookmarklet: React.FC<DraggableBookmarkletProps> = ({ href, label
       draggable
       onClick={(e) => {
         e.preventDefault();
-        onTip('请用鼠标按住这个彩色书签按钮，直接「拖到浏览器顶部的书签栏」松开！拖好后去雀魂/天凤网页点击一次即可自动同步。');
+        onTip('请用鼠标按住蓝色书签按钮，直接「拖到浏览器顶部的书签栏」松开！拖好后在天凤网页版（tenhou.net/3/）点击即可同步。');
       }}
-      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold shadow-lg select-none cursor-grab active:cursor-grabbing ${cls}`}
+      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold shadow-lg select-none cursor-grab active:cursor-grabbing bg-gradient-to-r from-sky-600 to-cyan-600 hover:from-sky-500 hover:to-cyan-500 border-sky-300/70 text-white"
       title="按住并拖到浏览器书签栏"
     >
       <GripVertical className="w-3.5 h-3.5 opacity-80" />
@@ -63,6 +109,15 @@ const DraggableBookmarklet: React.FC<DraggableBookmarkletProps> = ({ href, label
     </a>
   );
 };
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
 
 export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
   onClose,
@@ -82,17 +137,22 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
     }
     return 'http://127.0.0.1:8765';
   }, []);
-
-  const msBookmarklet = useMemo(() => buildMajsoulBookmarklet(apiOrigin), [apiOrigin]);
   const thBookmarklet = useMemo(() => buildTenhouBookmarklet(apiOrigin), [apiOrigin]);
 
-  // Tab 1: Majsoul
+  // Tab 1A: Apple Vision Screenshot OCR (Works for Majsoul Unity WebGL 4.x ALL rooms + mobile/Steam!)
+  const [ocrImages, setOcrImages] = useState<string[]>([]);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrDone, setOcrDone] = useState(false);
+  const [ocrFields, setOcrFields] = useState<OcrParsedFields>(EMPTY_OCR);
+  const [syncGoalFromOcr, setSyncGoalFromOcr] = useState(true);
+  const ocrFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Tab 1B: Public Majsoul amae-koromo (Gold+)
   const [msQuery, setMsQuery] = useState('');
   const [msHits, setMsHits] = useState<MajsoulSearchHit[]>([]);
   const [msModes, setMsModes] = useState('16,15,12,11,9,8');
   const [msSearching, setMsSearching] = useState(false);
   const [msDirectUid, setMsDirectUid] = useState('');
-  const [msClientJson, setMsClientJson] = useState('');
 
   // Tab 2: Tenhou
   const [thName, setThName] = useState(defaultTenhouName);
@@ -117,6 +177,133 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
   const [manWinPts, setManWinPts] = useState('');
   const [manDiPts, setManDiPts] = useState('');
 
+  const runVisionOcr = async (imgs: string[]) => {
+    if (imgs.length === 0) return;
+    setOcrLoading(true);
+    setErr('');
+    setOkMsg('');
+    try {
+      const res = await api.ocrStatsScreenshots(imgs, 'majsoul');
+      const p = res.parsed || {};
+      const str = (k: string) => (p[k] !== null && p[k] !== undefined && p[k] !== '' ? String(p[k]) : '');
+      setOcrFields((prev) => ({
+        platform: (p.platform === 'tenhou' ? 'tenhou' : 'majsoul') as 'majsoul' | 'tenhou',
+        nickname: str('nickname') || prev.nickname,
+        level_label: str('level_label') || prev.level_label,
+        rank_id: str('rank_id') || prev.rank_id,
+        current_pt: str('current_pt') || prev.current_pt,
+        total_matches: str('total_matches') || prev.total_matches,
+        rank1_rate: str('rank1_rate') || prev.rank1_rate,
+        rank2_rate: str('rank2_rate') || prev.rank2_rate,
+        rank3_rate: str('rank3_rate') || prev.rank3_rate,
+        rank4_rate: str('rank4_rate') || prev.rank4_rate,
+        avg_rank: str('avg_rank') || prev.avg_rank,
+        win_rate: str('win_rate') || prev.win_rate,
+        deal_in_rate: str('deal_in_rate') || prev.deal_in_rate,
+        riichi_rate: str('riichi_rate') || prev.riichi_rate,
+        call_rate: str('call_rate') || prev.call_rate,
+        tsumo_share: str('tsumo_share') || prev.tsumo_share,
+        avg_win_points: str('avg_win_points') || prev.avg_win_points,
+        avg_deal_in_points: str('avg_deal_in_points') || prev.avg_deal_in_points,
+        draw_tenpai_rate: str('draw_tenpai_rate') || prev.draw_tenpai_rate,
+        riichi_win_rate: str('riichi_win_rate') || prev.riichi_win_rate,
+        bust_rate: str('bust_rate') || prev.bust_rate,
+        avg_win_turn: str('avg_win_turn') || prev.avg_win_turn,
+      }));
+      setOcrDone(true);
+      const gotStats = Boolean(str('total_matches') || str('win_rate') || str('deal_in_rate'));
+      setOkMsg(
+        gotStats
+          ? '本机 Apple Vision OCR 已自动提取全部战绩！核对无误后点「一键入库」即可。'
+          : '已识别主页昵称与段位 PT！再切到雀魂「个人信息 → 左侧第二个图表页（详细数据）」截一张图按 ⌘+V 粘贴，就能把场数/顺位/和率/铳率一起补齐！',
+      );
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : String(ex));
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  const addScreenshotFiles = async (files: FileList | File[]) => {
+    const imgFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (imgFiles.length === 0) return;
+    const urls = await Promise.all(imgFiles.map(fileToDataUrl));
+    const next = [...ocrImages, ...urls].slice(0, 4);
+    setOcrImages(next);
+    await runVisionOcr(next);
+  };
+
+  // Global Cmd+V paste listener when on Majsoul tab!
+  useEffect(() => {
+    if (tab !== 'majsoul') return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files: File[] = [];
+      for (const it of Array.from(items)) {
+        if (it.type.startsWith('image/')) {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        addScreenshotFiles(files);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [tab, ocrImages]);
+
+  const handleSaveOcrAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ocrFields.nickname.trim()) {
+      setErr('请填写或识别账号昵称');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    setOkMsg('');
+    try {
+      await api.saveManualAccount({
+        source_type: 'screenshot_ocr',
+        platform: ocrFields.platform,
+        nickname: ocrFields.nickname.trim(),
+        label: ocrFields.nickname.trim(),
+        level_label: ocrFields.level_label.trim() || '雀魂截图同步',
+        rank_id: ocrFields.rank_id,
+        current_pt: ocrFields.current_pt ? Number(ocrFields.current_pt) : undefined,
+        total_matches: Number(ocrFields.total_matches || 0),
+        rank1_rate: Number(ocrFields.rank1_rate || 0),
+        rank2_rate: Number(ocrFields.rank2_rate || 0),
+        rank3_rate: Number(ocrFields.rank3_rate || 0),
+        rank4_rate: Number(ocrFields.rank4_rate || 0),
+        avg_rank: Number(ocrFields.avg_rank || 0),
+        win_rate: Number(ocrFields.win_rate || 0),
+        deal_in_rate: Number(ocrFields.deal_in_rate || 0),
+        riichi_rate: Number(ocrFields.riichi_rate || 0),
+        call_rate: Number(ocrFields.call_rate || 0),
+        tsumo_share: Number(ocrFields.tsumo_share || 0),
+        avg_win_points: Number(ocrFields.avg_win_points || 0),
+        avg_deal_in_points: Number(ocrFields.avg_deal_in_points || 0),
+        draw_tenpai_rate: Number(ocrFields.draw_tenpai_rate || 0),
+        riichi_win_rate: Number(ocrFields.riichi_win_rate || 0),
+        bust_rate: Number(ocrFields.bust_rate || 0),
+        avg_win_turn: Number(ocrFields.avg_win_turn || 0),
+        sync_goal: syncGoalFromOcr && Boolean(ocrFields.rank_id),
+      });
+      setOkMsg(`已将「${ocrFields.nickname.trim()}」战绩入库并合并！${syncGoalFromOcr && ocrFields.rank_id ? '升段目标也已同步更新。' : ''}`);
+      setOcrImages([]);
+      setOcrFields(EMPTY_OCR);
+      setOcrDone(false);
+      onChanged();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : String(ex));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copyText = async (key: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -137,7 +324,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
       const res = await api.searchMajsoulPlayers(msQuery.trim());
       setMsHits(res.items);
       if (res.items.length === 0) {
-        setErr('牌谱屋未查到该昵称（仅收录金/玉/王座之间）。若你在铜/银之间（如雀士3），直接把上方绿色「一键同步雀魂」按钮拖到浏览器书签栏，在雀魂网页点一下即可全自动同步！');
+        setErr('牌谱屋未查到该昵称（仅收录金/玉/王座之间）。银/铜间账号直接用上方「截图粘贴 ⌘+V」1 秒自动识别入库！');
       }
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : String(ex));
@@ -152,28 +339,10 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
     setOkMsg('');
     try {
       await api.bindMajsoulAccount({ account_id: uid, nickname, modes: msModes });
-      setOkMsg(`已成功同步并绑定雀魂账号「${nickname || uid}」！可继续添加同平台其他小号。`);
+      setOkMsg(`已成功同步并绑定雀魂账号「${nickname || uid}」！`);
       onChanged();
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : String(ex));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleImportMsClientJson = async () => {
-    if (!msClientJson.trim()) return;
-    setBusy(true);
-    setErr('');
-    setOkMsg('');
-    try {
-      const parsed = JSON.parse(msClientJson);
-      await api.syncMajsoulClientJson(parsed);
-      setOkMsg('已成功导入雀魂网页全房间官方战绩（含铜/银之间）！');
-      setMsClientJson('');
-      onChanged();
-    } catch (ex) {
-      setErr(`JSON 导入失败：${ex instanceof Error ? ex.message : String(ex)}`);
     } finally {
       setBusy(false);
     }
@@ -239,8 +408,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
     try {
       const xmlFiles: { filename: string; content: string }[] = [];
       for (const f of Array.from(files)) {
-        const text = await f.text();
-        xmlFiles.push({ filename: f.name, content: text });
+        xmlFiles.push({ filename: f.name, content: await f.text() });
       }
       const res = await api.uploadTenhouMjlogFiles({
         tenhou_name: thName.trim(),
@@ -266,6 +434,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
     setOkMsg('');
     try {
       await api.saveManualAccount({
+        source_type: 'manual',
         platform: manPlat,
         nickname: manNick.trim(),
         label: manNick.trim(),
@@ -293,12 +462,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[700px] max-h-[90vh] overflow-y-auto bg-[#101f1b] border border-emerald-700/60 rounded-2xl shadow-2xl p-5 text-stone-100 space-y-4">
+      <div className="w-full max-w-[720px] max-h-[90vh] overflow-y-auto bg-[#101f1b] border border-emerald-700/60 rounded-2xl shadow-2xl p-5 text-stone-100 space-y-4">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div>
-            <h3 className="text-base font-bold text-white">全自动同步雀魂 / 天凤真实战绩（一键书签 + .mjlog 解析引擎）</h3>
+            <h3 className="text-base font-bold text-white">同步雀魂 / 天凤真实战绩（支持同平台多号合并）</h3>
             <p className="text-[11px] text-stone-400 mt-0.5">
-              拖一次书签到浏览器书签栏，以后打完点一下即可零手填同步全部房间与牌谱，支持同平台多号合并。
+              雀魂支持「截图 ⌘+V 本机离线识别（全房间）」与「牌谱屋直连（金/玉/王座）」；天凤支持「Nodocchi + 一键书签 + .mjlog 自动解析」。
             </p>
           </div>
           <button type="button" onClick={onClose} className="text-stone-400 hover:text-white cursor-pointer">
@@ -310,9 +479,9 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
         <div className="grid grid-cols-3 gap-2 text-xs">
           {(
             [
-              ['majsoul', '雀魂一键同步（全房）'],
-              ['tenhou', '天凤一键同步（.mjlog）'],
-              ['manual', '手动快照（备用）'],
+              ['majsoul', '雀魂同步（截图 OCR / 牌谱屋）'],
+              ['tenhou', '天凤同步（书签 / .mjlog）'],
+              ['manual', '手动输入（备用）'],
             ] as const
           ).map(([k, lbl]) => (
             <button
@@ -349,68 +518,139 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
         {/* ==================== TAB 1: MAJSOUL ==================== */}
         {tab === 'majsoul' && (
           <div className="space-y-4 text-xs">
-            {/* Section 1A: Draggable 1-Click Bookmarklet (ALL Rooms incl. Bronze & Silver!) */}
+            {/* Section 1A: Apple Vision Screenshot OCR (Works for Unity WebGL 4.x Silver/Bronze/Gold/Jade/Throne!) */}
             <div className="bg-emerald-950/35 border border-emerald-500/45 rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-bold text-emerald-200 flex items-center gap-1.5 text-sm">
-                    <Bookmark className="w-4 h-4 text-emerald-400" />
-                    推荐：雀魂网页版一键同步书签（覆盖铜/银/金/玉/王座全房 · 零手填）
+                    <Sparkles className="w-4 h-4 text-amber-400" />
+                    推荐：截图粘贴（⌘+V）本机 Apple Vision 自动识别（覆盖铜/银之间 · 零手填）
                   </div>
-                  <div className="text-[11px] text-stone-300 mt-0.5">
-                    专为雀士 1~3（银之间）及多小号设计，直接读取你已登录雀魂客户端的官方数据，无需密码、不顶号。
+                  <div className="text-[11px] text-stone-300 mt-0.5 leading-relaxed">
+                    雀魂现已全面升级 <b>Unity WebGL 4.x（WASM）</b>，无法通过 JS 书签注入读取。只需在雀魂「个人信息」主页 +「左侧第二个图标：详细数据」页截 1~2 张图，直接在此按 <kbd className="px-1 py-0.5 rounded bg-black/50 border border-white/15 font-mono">⌘+V</kbd> 粘贴（或拖图），本机 M4 神经引擎离线自动识别全部数字，零封号风险！
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 bg-black/35 border border-white/10 rounded-xl p-3">
-                <DraggableBookmarklet
-                  href={msBookmarklet}
-                  label="同步雀魂到雀道"
-                  accent="emerald"
-                  onTip={(msg) => setOkMsg(msg)}
-                />
-                <span className="text-[11px] text-amber-200 font-semibold">
-                  ← 按住它直接拖到浏览器顶部「书签栏」！（Mac 显示书签栏快捷键：<kbd className="px-1 py-0.5 rounded bg-black/50 border border-white/15 font-mono">⌘+Shift+B</kbd>）
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-300">
-                <span>拖好后，打开已登录的雀魂网页版大厅，点一下书签栏里的「同步雀魂到雀道」即可 1 秒自动同步！换小号登录再点一下自动多号合并。</span>
-                <button
-                  type="button"
-                  onClick={() => copyText('ms_bm', msBookmarklet)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-stone-200 cursor-pointer shrink-0"
-                >
-                  {copiedKey === 'ms_bm' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                  {copiedKey === 'ms_bm' ? '已复制书签网址' : '手动新建书签：复制网址'}
-                </button>
-              </div>
-
-              <div className="flex gap-2 pt-1 border-t border-white/10">
+              {/* Paste / Drop Zone */}
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  addScreenshotFiles(e.dataTransfer.files);
+                }}
+                onClick={() => ocrFileRef.current?.click()}
+                className="border-2 border-dashed border-emerald-400/45 hover:border-emerald-300 bg-black/35 rounded-xl p-4 text-center cursor-pointer transition-colors"
+              >
                 <input
-                  type="text"
-                  value={msClientJson}
-                  onChange={(e) => setMsClientJson(e.target.value)}
-                  placeholder="（备用）若 Safari 拦截直推，书签会提示复制 JSON，粘贴到此处点导入…"
-                  className="flex-1 bg-black/40 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono"
+                  ref={ocrFileRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => e.target.files && addScreenshotFiles(e.target.files)}
                 />
-                <button
-                  type="button"
-                  disabled={busy || !msClientJson.trim()}
-                  onClick={handleImportMsClientJson}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 font-bold cursor-pointer shrink-0"
-                >
-                  导入 JSON
-                </button>
+                <div className="inline-flex items-center gap-2 text-emerald-200 font-bold text-xs">
+                  <Camera className="w-4 h-4" />
+                  {ocrLoading
+                    ? '本机 Apple Vision 正在识别截图中的段位与攻防数据…'
+                    : '直接按 ⌘+V 粘贴截图，或点击 / 拖入雀魂战绩截图（支持多张合并识别）'}
+                </div>
+                <div className="text-[11px] text-stone-400 mt-1">
+                  例如：第 1 张截「个人信息主页（含昵称与 522/1000 PT）」，第 2 张截「详细数据页（含对局数/顺位/和铳立副露）」，自动合并！
+                </div>
               </div>
+
+              {ocrImages.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {ocrImages.map((src, idx) => (
+                    <div key={idx} className="relative group">
+                      <img src={src} alt={`截图 ${idx + 1}`} className="h-14 w-24 object-cover rounded-lg border border-white/20" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = ocrImages.filter((_, i) => i !== idx);
+                          setOcrImages(next);
+                          if (next.length === 0) {
+                            setOcrDone(false);
+                            setOcrFields(EMPTY_OCR);
+                          }
+                        }}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center text-[10px] cursor-pointer"
+                        title="移除此图"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Auto-Extracted Preview & 1-Click Confirm */}
+              {ocrDone && (
+                <form onSubmit={handleSaveOcrAccount} className="bg-black/40 border border-emerald-500/35 rounded-xl p-3 space-y-2.5">
+                  <div className="text-[11px] font-bold text-amber-200">
+                    已自动提取以下字段（可直接微调，或继续粘贴第二张「详细数据」截图自动补齐）：
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      ['nickname', '昵称 *'],
+                      ['level_label', '段位'],
+                      ['current_pt', '当前 PT'],
+                      ['total_matches', '总对局数'],
+                      ['rank1_rate', '1位率 %'],
+                      ['rank2_rate', '2位率 %'],
+                      ['rank3_rate', '3位率 %'],
+                      ['rank4_rate', '4位率 %'],
+                      ['win_rate', '和牌率 %'],
+                      ['deal_in_rate', '放铳率 %'],
+                      ['riichi_rate', '立直率 %'],
+                      ['call_rate', '副露率 %'],
+                      ['avg_win_points', '平均打点'],
+                      ['avg_deal_in_points', '平均铳点'],
+                      ['draw_tenpai_rate', '流听率 %'],
+                      ['bust_rate', '被飞率 %'],
+                    ].map(([k, lbl]) => (
+                      <label key={k} className="block">
+                        <span className="text-[10px] text-stone-400">{lbl}</span>
+                        <input
+                          type="text"
+                          value={ocrFields[k as keyof OcrParsedFields]}
+                          onChange={(e) => setOcrFields((prev) => ({ ...prev, [k]: e.target.value }))}
+                          className="w-full mt-0.5 bg-black/50 border border-white/15 rounded-lg px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={syncGoalFromOcr}
+                        onChange={(e) => setSyncGoalFromOcr(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      同时把升段目标更新为识别到的段位与当前 PT
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {busy ? '入库中…' : '确认入库并合并分析'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
 
             {/* Section 1B: Public amae-koromo (Gold+) */}
             <div className="bg-black/25 border border-white/10 rounded-xl p-3.5 space-y-3">
               <div className="font-bold text-amber-200 flex items-center gap-1.5">
                 <Search className="w-3.5 h-3.5" />
-                免打开游戏直连：雀魂牌谱屋（仅金之间 / 玉之间 / 王座之间）
+                免截图 API 直连：雀魂牌谱屋（金之间 / 玉之间 / 王座之间全自动）
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -442,7 +682,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
                   type="text"
                   value={msQuery}
                   onChange={(e) => setMsQuery(e.target.value)}
-                  placeholder="输入雀魂昵称搜索（支持多号逐个添加）..."
+                  placeholder="输入雀魂昵称搜索（金/玉/王座之间可直接拉取 50+ 项）..."
                   className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs text-white"
                 />
                 <button
@@ -483,12 +723,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
               )}
 
               <div className="flex items-center gap-2 pt-1">
-                <span className="text-stone-400 shrink-0 text-[11px]">已知 UID 直绑：</span>
+                <span className="text-stone-400 shrink-0 text-[11px]">已知牌谱屋 UID 直绑：</span>
                 <input
                   type="number"
                   value={msDirectUid}
                   onChange={(e) => setMsDirectUid(e.target.value)}
-                  placeholder="牌谱屋数字 UID"
+                  placeholder="数字 UID"
                   className="w-36 bg-black/40 border border-white/15 rounded-lg px-2 py-1 text-xs text-white font-mono"
                 />
                 <button
@@ -512,10 +752,10 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
               <div>
                 <div className="font-bold text-sky-200 flex items-center gap-1.5 text-sm">
                   <Bookmark className="w-4 h-4 text-sky-400" />
-                  推荐：天凤网页版一键同步书签（自动抓全桌牌谱 → .mjlog 解析引擎）
+                  天凤网页版一键同步书签（自动抓全桌牌谱 → .mjlog 解析引擎）
                 </div>
                 <div className="text-[11px] text-stone-300 mt-0.5">
-                  在天凤网页版（<span className="font-mono text-sky-300">tenhou.net/3/</span> 或 <span className="font-mono text-sky-300">/4/</span>）点一下书签，自动扫描你的全部上级/特上/一般/凤凰牌谱并推给本地引擎下载官方 <span className="font-mono">.mjlog</span>，补齐每场<b>可点击官链</b>与 <b>30+ 项局内攻防数据</b>！
+                  天凤网页版（<span className="font-mono text-sky-300">tenhou.net/3/</span> 或 <span className="font-mono text-sky-300">/4/</span>）为纯 HTML5 页面，点一下书签即可扫描你的全部上级/特上/一般/凤凰牌谱并下载官方 <span className="font-mono">.mjlog</span>，补齐每场<b>可点击官链</b>与 <b>30+ 项局内攻防数据</b>！
                 </div>
               </div>
 
@@ -523,16 +763,15 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
                 <DraggableBookmarklet
                   href={thBookmarklet}
                   label="同步天凤牌谱到雀道"
-                  accent="sky"
                   onTip={(msg) => setOkMsg(msg)}
                 />
                 <span className="text-[11px] text-amber-200 font-semibold">
-                  ← 按住直接拖到浏览器「书签栏」！（在天凤网页版或 Nodocchi 页面点击即可一键推送）
+                  ← 按住直接拖到浏览器「书签栏」！（在天凤网页版先点开左下角「牌谱」再点此书签）
                 </span>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-300">
-                <span>提示：在天凤网页版先点开一次左下角「牌谱」记录，再点书签即可一次性扫出全部牌谱。</span>
+                <span>支持 Chrome / Edge / Arc / Firefox；自动去重缓存 `.mjlog`。</span>
                 <button
                   type="button"
                   onClick={() => copyText('th_bm', thBookmarklet)}
@@ -664,7 +903,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({
         {tab === 'manual' && (
           <form onSubmit={handleSaveManual} className="space-y-3 text-xs">
             <div className="bg-black/30 border border-white/10 rounded-xl p-3 text-[11px] text-stone-300 leading-relaxed">
-              仅作为手机端不便使用浏览器书签时的备用方案。电脑网页版优先用前两个标签页的「一键同步书签」，完全无需手填任何数字。
+              手动补录备用页。平时优先用第一个标签页的「截图 ⌘+V 自动识别」或「牌谱屋直连」，完全无需手填。
             </div>
 
             <div className="grid grid-cols-3 gap-2.5">

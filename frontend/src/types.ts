@@ -454,7 +454,7 @@ export interface CareerGoalReport {
 export interface LinkedAccountSummary {
   id: string;
   platform: 'local' | 'majsoul' | 'tenhou';
-  source_type: 'local' | 'amae_koromo' | 'majsoul_client' | 'nodocchi' | 'tenhou_mjlog' | 'manual';
+  source_type: 'local' | 'amae_koromo' | 'majsoul_client' | 'screenshot_ocr' | 'nodocchi' | 'tenhou_mjlog' | 'manual';
   label: string;
   nickname: string;
   external_id: string;

@@ -31,9 +31,10 @@ data/career_goal.json
 data/career_goal.json.tmp
 data/tenhou_mjlogs/
 
-# Rust build artifacts (for upcoming self-built engine_rs/)
+# Rust & Swift build artifacts
 target/
 engine_rs/target/
+backend/tools/vision_ocr
 *.dylib
 *.so
 

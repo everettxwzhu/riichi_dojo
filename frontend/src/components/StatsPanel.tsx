@@ -832,6 +832,9 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({ onOpenReview, onOpenTrai
                           {acc.source_type === 'majsoul_client' && (
                             <span className="text-[10px] px-1 rounded bg-emerald-500/20 text-emerald-300">网页全房</span>
                           )}
+                          {acc.source_type === 'screenshot_ocr' && (
+                            <span className="text-[10px] px-1 rounded bg-purple-500/20 text-purple-200">截图识别</span>
+                          )}
                           {acc.profile_url && (
                             <a
                               href={acc.profile_url}
