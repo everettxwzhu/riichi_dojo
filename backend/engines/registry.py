@@ -82,7 +82,7 @@ def get_engine_display_name(engine_id: str) -> str:
     return engine_id
 
 
-def create_seat_engine(engine_id: str, player_id: int, game_mode: str = "4p-red-east") -> BaseSeatEngine:
+def create_seat_engine(engine_id: str, player_id: int, game_mode: str = "4p-red-half") -> BaseSeatEngine:
     if engine_id.startswith("mortal"):
         ok, detail = probe_mortal(engine_id)
         if ok:

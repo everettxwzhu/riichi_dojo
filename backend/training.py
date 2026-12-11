@@ -128,8 +128,11 @@ def _extract_snapshot_from_env(env: riichi_engine.RiichiEnv, obs: Any, seat: int
 async def generate_nanikiru_problem(
     engine_id: str = "mortal",
     difficulty: str = "normal",
+    stage: str = "all",
 ) -> dict[str, Any]:
-    """Generate a real-table mid-game 何切 problem using fast Rust simulation + Mortal evaluation."""
+    """Generate a real-table mid-game 何切 problem in Hanchan (南风场 / 4p-red-half) using fast Rust simulation + Mortal evaluation."""
+    game_mode = "4p-red-half"
+    stage_norm = stage if stage in ("all", "south", "east") else "all"
     seed_base = int(time.time() * 1000) ^ random.randint(1, 999999)
     chosen_env = None
     chosen_obs = None
@@ -138,28 +141,57 @@ async def generate_nanikiru_problem(
     chosen_decision = None
     chosen_engine_name = engine_id
 
-    # Try up to 8 fast Rust rollouts to find an authentic, non-trivial 0-2 shanten decision point!
-    for attempt in range(8):
+    # Try up to 10 fast Rust hanchan rollouts to find an authentic, non-trivial 0-1 shanten decision point
+    for attempt in range(10):
         env = riichi_engine.RiichiEnv(
-            game_mode="4p-red-east",
+            game_mode=game_mode,
             seed=f"nanikiru-{seed_base}-{attempt}",
             random_first_dealer=True,
         )
         obs = env.reset()
+        rng = random.Random(seed_base + attempt * 7919)
+        if stage_norm == "south":
+            # 南1 ~ 南4
+            target_abs_kyoku = rng.randint(4, 7)
+        elif stage_norm == "east":
+            # 东1 ~ 东4 (still inside a Hanchan match)
+            target_abs_kyoku = rng.randint(0, 3)
+        else:
+            # Full Hanchan (东1 ~ 南4), weighted toward South round where score/rank stakes matter most
+            target_abs_kyoku = rng.choices(range(8), weights=[1, 1, 2, 2, 3, 3, 3, 3], k=1)[0]
+
         target_turn_min = 5 if difficulty == "normal" else (7 if difficulty == "hard" else 3)
         steps = 0
+        evals_in_attempt = 0
+        last_eval_key: tuple[int, int, int] = (-1, -1, -1)
         found = False
-        while not env.done() and steps < 180:
+        while not env.done() and steps < 1400:
             steps += 1
-            if len(obs) == 1:
+            cur_wind = int(env.round_wind)
+            cur_abs_kyoku = cur_wind * 4 + int(env.kyoku_idx)
+
+            # Stop early if we already passed East round when user explicitly requested East stage
+            if stage_norm == "east" and cur_wind >= 1:
+                break
+
+            in_target_stage = (
+                (stage_norm == "south" and cur_wind >= 1 and cur_abs_kyoku >= target_abs_kyoku)
+                or (stage_norm == "east" and cur_wind == 0 and cur_abs_kyoku >= target_abs_kyoku)
+                or (stage_norm == "all" and cur_abs_kyoku >= target_abs_kyoku)
+                or (attempt >= 7 and (stage_norm != "south" or cur_wind >= 1))
+            )
+
+            if in_target_stage and evals_in_attempt < 4 and len(obs) == 1:
                 seat, o = next(iter(obs.items()))
                 legal = o.legal_actions()
                 discards = [a for a in legal if a.action_type == ActionType.DISCARD]
                 has_win = any(a.action_type in (ActionType.TSUMO, ActionType.RON) for a in legal)
                 turns = len(o.discards[seat]) + 1
-                # Good nanikiru spot: mid-game, not in riichi, not winning, >= 6 distinct discard choices, 0..2 shanten
+                eval_key = (cur_abs_kyoku, int(env.honba), turns // 2)
+                # Good nanikiru spot: mid-game, not in riichi, not winning, >= 8 discard choices, 0..1 shanten
                 if (
-                    not env.riichi_declared[seat]
+                    eval_key != last_eval_key
+                    and not env.riichi_declared[seat]
                     and not has_win
                     and turns >= target_turn_min
                     and len(discards) >= 8
@@ -171,20 +203,35 @@ async def generate_nanikiru_problem(
                         for i in range(len(hand))
                     )
                     want_riichi_pressure = difficulty == "hard" and any(env.riichi_declared)
-                    if best_sh in (0, 1) and (difficulty != "hard" or want_riichi_pressure or attempt >= 3):
-                        # Evaluate this position with Mortal!
+                    if best_sh in (0, 1) and (difficulty != "hard" or want_riichi_pressure or attempt >= 4):
+                        last_eval_key = eval_key
+                        evals_in_attempt += 1
+                        # Evaluate this position with Mortal / selected engine in Hanchan (南风场) mode.
+                        # Pass only [start_game] + current kyoku events: `start_kyoku` carries exact
+                        # round wind, kyoku, honba, kyotaku, oya, and all 4 scores, avoiding replaying
+                        # finished prior kyokus (especially critical for Akochan's per-turn evaluation).
                         full_log = json.loads(env.mjai_log_slice_json(0))
-                        ai = create_seat_engine(engine_id, player_id=seat, game_mode="4p-red-east")
+                        kyoku_start_idx = 0
+                        for idx in range(len(full_log) - 1, -1, -1):
+                            if full_log[idx].get("type") == "start_kyoku":
+                                kyoku_start_idx = idx
+                                break
+                        kyoku_log = (
+                            [full_log[0]] + full_log[kyoku_start_idx:]
+                            if kyoku_start_idx > 0 and full_log and full_log[0].get("type") == "start_game"
+                            else full_log
+                        )
+                        ai = create_seat_engine(engine_id, player_id=seat, game_mode=game_mode)
                         try:
-                            masked = [mask_event_for_player(ev, seat) for ev in full_log]
+                            masked = [mask_event_for_player(ev, seat) for ev in kyoku_log]
                             dec = await ai.feed_events(masked, need_action=True, obs=o)
                         finally:
                             await ai.close()
 
                         if dec and len(dec.candidates) >= 2:
-                            # Ensure non-triviality (top choice prob < 96% unless hard/fallback)
+                            # Ensure non-triviality (top choice prob < 96% unless fallback)
                             top_p = float(dec.candidates[0].prob)
-                            if top_p < 0.96 or attempt >= 5:
+                            if top_p < 0.96 or attempt >= 6:
                                 chosen_env = env
                                 chosen_obs = o
                                 chosen_seat = seat
@@ -209,11 +256,17 @@ async def generate_nanikiru_problem(
                 if pick is None:
                     h = list(o.hand)
                     best_a, best_sh = legal[0], 99
+                    seen_t34: set[int] = set()
+                    melds_cnt = len(o.melds[s])
                     for a in legal:
                         if a.action_type == ActionType.DISCARD and a.tile in h:
+                            t34 = a.tile >> 2
+                            if t34 in seen_t34:
+                                continue
+                            seen_t34.add(t34)
                             rem = list(h)
                             rem.remove(a.tile)
-                            sh = int(riichi_engine.calculate_shanten(rem, len(o.melds[s])))
+                            sh = int(riichi_engine.calculate_shanten(rem, melds_cnt))
                             if sh < best_sh:
                                 best_sh, best_a = sh, a
                     pick = best_a
@@ -227,6 +280,8 @@ async def generate_nanikiru_problem(
         raise RuntimeError("生成何切题失败，请重试")
 
     snap = _extract_snapshot_from_env(chosen_env, chosen_obs, chosen_seat, chosen_log)
+    snap["mode"] = game_mode
+    snap["mode_label"] = "南风场（半庄）"
     legal = chosen_obs.legal_actions()
     options: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
@@ -251,6 +306,8 @@ async def generate_nanikiru_problem(
         "engine_id": engine_id,
         "engine_name": chosen_engine_name,
         "difficulty": difficulty,
+        "stage": stage_norm,
+        "mode": game_mode,
         "snapshot": snap,
         "options": options,
         "candidates": cands_dicts,
@@ -263,6 +320,9 @@ async def generate_nanikiru_problem(
         "problem_id": problem_id,
         "engine_name": chosen_engine_name,
         "difficulty": difficulty,
+        "stage": stage_norm,
+        "mode": game_mode,
+        "mode_label": "南风场（半庄）",
         "snapshot": snap,
         "options": options,
     }
@@ -299,7 +359,7 @@ def grade_nanikiru_answer(problem_id: str, action_key: str) -> dict[str, Any]:
 
     snap = rec["snapshot"]
     rdmp = build_rdmp_packet(
-        mode="4p-red-east",
+        mode=rec.get("mode", "4p-red-half"),
         rule_preset="tenhou",
         kyoku_label=snap["kyoku_label"],
         round_wind=snap["round_wind"],

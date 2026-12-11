@@ -19,7 +19,7 @@ class BaseSeatEngine(ABC):
     engine_id: str = "base"
     name: str = "Base"
 
-    def __init__(self, player_id: int, game_mode: str = "4p-red-east"):
+    def __init__(self, player_id: int, game_mode: str = "4p-red-half"):
         self.player_id = player_id
         self.game_mode = game_mode
 

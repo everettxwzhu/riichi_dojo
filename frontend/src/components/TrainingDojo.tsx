@@ -47,6 +47,7 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
   const defaultMortal = availableEngines.find((e) => e.id.startsWith('mortal'))?.id || 'balanced';
   const [nkEngine, setNkEngine] = useState(defaultMortal);
   const [nkDiff, setNkDiff] = useState<'easy' | 'normal' | 'hard'>('normal');
+  const [nkStage, setNkStage] = useState<'all' | 'south' | 'east'>('all');
   const [nkProb, setNkProb] = useState<NanikiruProblem | null>(null);
   const [nkGrade, setNkGrade] = useState<NanikiruGrade | null>(null);
   const [nkLoading, setNkLoading] = useState(false);
@@ -71,12 +72,12 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
   const [scSubmitted, setScSubmitted] = useState(false);
   const [scStats, setScStats] = useState({ total: 0, hits: 0, streak: 0 });
 
-  const loadNanikiru = async (engId = nkEngine, diff = nkDiff) => {
+  const loadNanikiru = async (engId = nkEngine, diff = nkDiff, stage = nkStage) => {
     setNkLoading(true);
     setNkError('');
     setNkGrade(null);
     try {
-      const p = await api.createNanikiru(engId, diff);
+      const p = await api.createNanikiru(engId, diff, stage);
       setNkProb(p);
     } catch (e) {
       setNkError(e instanceof Error ? e.message : String(e));
@@ -230,7 +231,7 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                   value={nkEngine}
                   onChange={(e) => {
                     setNkEngine(e.target.value);
-                    loadNanikiru(e.target.value, nkDiff);
+                    loadNanikiru(e.target.value, nkDiff, nkStage);
                   }}
                   className="bg-[#182521] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-stone-100"
                 >
@@ -240,6 +241,31 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                     </option>
                   ))}
                 </select>
+
+                <span className="text-stone-400 ml-2">局段：</span>
+                {(
+                  [
+                    ['all', '半庄全场'],
+                    ['south', '仅南场'],
+                    ['east', '仅东场'],
+                  ] as const
+                ).map(([st, lbl]) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => {
+                      setNkStage(st);
+                      loadNanikiru(nkEngine, nkDiff, st);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                      nkStage === st
+                        ? 'bg-amber-600/85 border-amber-400 text-white font-semibold'
+                        : 'bg-black/30 border-white/10 text-stone-300'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
 
                 <span className="text-stone-400 ml-2">局面难度：</span>
                 {(
@@ -254,7 +280,7 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                     type="button"
                     onClick={() => {
                       setNkDiff(d);
-                      loadNanikiru(nkEngine, d);
+                      loadNanikiru(nkEngine, d, nkStage);
                     }}
                     className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
                       nkDiff === d
@@ -288,7 +314,10 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
               <div className="bg-[#0b231b]/95 border border-emerald-700/60 rounded-2xl p-5 space-y-5 shadow-2xl">
                 {/* Round Banner */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-                  <div className="flex items-center gap-3 text-sm">
+                  <div className="flex items-center gap-2.5 text-sm">
+                    <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-xs font-bold text-amber-200">
+                      {nkProb.mode_label || nkProb.snapshot.mode_label || '南风场（半庄）'}
+                    </span>
                     <span className="px-2.5 py-1 rounded-lg bg-emerald-950 border border-emerald-500/40 font-bold text-amber-200">
                       {nkProb.snapshot.kyoku_label}
                       {nkProb.snapshot.honba > 0 ? ` ${nkProb.snapshot.honba}本场` : ''}

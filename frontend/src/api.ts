@@ -135,10 +135,10 @@ export const api = {
     ),
 
   // Training Dojo & Career Stats
-  createNanikiru: (engineId: string, difficulty: string) =>
+  createNanikiru: (engineId: string, difficulty: string, stage = 'all') =>
     jsonFetch<NanikiruProblem>('/api/training/nanikiru', {
       method: 'POST',
-      body: JSON.stringify({ engine_id: engineId, difficulty }),
+      body: JSON.stringify({ engine_id: engineId, difficulty, stage }),
     }),
   answerNanikiru: (problemId: string, actionKey: string) =>
     jsonFetch<NanikiruGrade>(`/api/training/nanikiru/${encodeURIComponent(problemId)}/answer`, {

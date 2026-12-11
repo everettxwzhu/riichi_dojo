@@ -367,6 +367,7 @@ async def takeover_replay(replay_id: str, req: TakeoverRequest) -> dict[str, Any
 class NanikiruCreateRequest(BaseModel):
     engine_id: str = "mortal"
     difficulty: str = "normal"
+    stage: str = "all"
 
 
 class NanikiruAnswerRequest(BaseModel):
@@ -376,7 +377,11 @@ class NanikiruAnswerRequest(BaseModel):
 @app.post("/api/training/nanikiru")
 async def create_nanikiru(req: NanikiruCreateRequest) -> dict[str, Any]:
     try:
-        return await generate_nanikiru_problem(engine_id=req.engine_id, difficulty=req.difficulty)
+        return await generate_nanikiru_problem(
+            engine_id=req.engine_id,
+            difficulty=req.difficulty,
+            stage=req.stage,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"生成何切题失败: {e}")
 

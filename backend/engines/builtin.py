@@ -43,7 +43,7 @@ class BuiltinSeatEngine(BaseSeatEngine):
     - tsumogiri: simple sparring bot that always discards drawn tile (wins/riichis if ready)
     """
 
-    def __init__(self, player_id: int, style: str = "balanced", game_mode: str = "4p-red-east"):
+    def __init__(self, player_id: int, style: str = "balanced", game_mode: str = "4p-red-half"):
         super().__init__(player_id, game_mode)
         self.style = style
         self.engine_id = style

@@ -25,8 +25,8 @@ RULE_PRESET_DESC = {
 }
 
 MODE_DESC = {
-    "4p-red-east": "四麻东风战",
-    "4p-red-half": "四麻半庄战",
+    "4p-red-east": "四麻东风战（东风场）",
+    "4p-red-half": "四麻半庄战（南风场）",
     "4p-red-single": "四麻一局战",
 }
 

@@ -126,7 +126,7 @@ def _parse_akochan_review(raw_list: list[dict[str, Any]]) -> tuple[dict[str, Any
 class AkochanSeatEngine(BaseSeatEngine):
     """Wraps Akochan `system.exe pipe_detailed <tactics.json> <player_id>` with configurable rank-pt preset."""
 
-    def __init__(self, player_id: int, engine_id: str = "akochan", game_mode: str = "4p-red-east"):
+    def __init__(self, player_id: int, engine_id: str = "akochan", game_mode: str = "4p-red-half"):
         super().__init__(player_id, game_mode)
         self.engine_id = engine_id if engine_id in AKOCHAN_PRESETS else "akochan"
         preset = AKOCHAN_PRESETS[self.engine_id]

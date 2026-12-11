@@ -351,7 +351,7 @@ def _sanitize_for_libriichi(ev: dict[str, Any]) -> dict[str, Any]:
 
 
 class MortalSeatEngine(BaseSeatEngine):
-    def __init__(self, player_id: int, engine_id: str = "mortal", game_mode: str = "4p-red-east"):
+    def __init__(self, player_id: int, engine_id: str = "mortal", game_mode: str = "4p-red-half"):
         super().__init__(player_id, game_mode)
         self.engine_id = engine_id
         self._engine, self._meta = get_shared_mortal_engine(engine_id)

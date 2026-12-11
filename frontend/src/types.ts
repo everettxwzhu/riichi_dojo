@@ -301,7 +301,12 @@ export interface NanikiruProblem {
   problem_id: string;
   engine_name: string;
   difficulty: string;
+  stage?: string;
+  mode?: string;
+  mode_label?: string;
   snapshot: {
+    mode?: string;
+    mode_label?: string;
     round_wind: string;
     kyoku_number: number;
     kyoku_label: string;
