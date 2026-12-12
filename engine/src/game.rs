@@ -23,6 +23,38 @@ pub struct DiscardRecord {
     pub called: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WaitYakuDetail {
+    pub tile: String,
+    pub ron_has_yaku: bool,
+    pub tsumo_has_yaku: bool,
+    pub in_discards: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FuritenYakuStatus {
+    pub is_tenpai: bool,
+    pub is_furiten: bool,
+    pub discard_furiten: bool,
+    pub discard_furiten_tiles: Vec<String>,
+    pub temp_furiten: bool,
+    pub temp_furiten_tile: Option<String>,
+    pub temp_furiten_reason: String,
+    pub riichi_furiten: bool,
+    pub riichi_furiten_tile: Option<String>,
+    pub yaku_status: String,
+    pub no_yaku_wait_tiles: Vec<String>,
+    pub wait_details: Vec<WaitYakuDetail>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscardTenpaiWarning {
+    pub would_be_furiten: bool,
+    pub furiten_tiles: Vec<String>,
+    pub yaku_status: String,
+    pub no_yaku_tiles: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlayerState {
     pub hand: Vec<Tile136>,
@@ -33,7 +65,11 @@ pub struct PlayerState {
     pub double_riichi: bool,
     pub ippatsu: bool,
     pub temp_furiten: bool,
+    pub temp_furiten_tile: Option<Tile34>,
+    /// 0 = none, 1 = passed_ron (能胡不胡/过水), 2 = no_yaku (无役未和), 3 = already_furiten
+    pub temp_furiten_reason: u8,
     pub riichi_furiten: bool,
+    pub riichi_furiten_tile: Option<Tile34>,
     pub kuikae_forbidden: Vec<Tile34>,
     pub first_turn_uninterrupted: bool,
     /// Bitmask of Tile34 (bits 0..34) that complete this player's 3k+1 hand.
@@ -53,12 +89,22 @@ impl PlayerState {
             double_riichi: false,
             ippatsu: false,
             temp_furiten: false,
+            temp_furiten_tile: None,
+            temp_furiten_reason: 0,
             riichi_furiten: false,
+            riichi_furiten_tile: None,
             kuikae_forbidden: Vec::new(),
             first_turn_uninterrupted: true,
             waits_mask: 0,
             discarded_mask: 0,
         }
+    }
+
+    #[inline]
+    fn clear_temp_furiten(&mut self) {
+        self.temp_furiten = false;
+        self.temp_furiten_tile = None;
+        self.temp_furiten_reason = 0;
     }
 
     fn reset_round(&mut self, initial_hand: [Tile136; 13]) {
@@ -70,8 +116,9 @@ impl PlayerState {
         self.riichi = false;
         self.double_riichi = false;
         self.ippatsu = false;
-        self.temp_furiten = false;
+        self.clear_temp_furiten();
         self.riichi_furiten = false;
+        self.riichi_furiten_tile = None;
         self.kuikae_forbidden.clear();
         self.first_turn_uninterrupted = true;
         self.discarded_mask = 0;
@@ -438,6 +485,7 @@ impl GameEngine {
         self.current_player = seat;
         self.drawn_tile = Some(tile);
         self.is_rinshan_flag = is_rinshan;
+        self.players[seat].clear_temp_furiten();
         self.players[seat].hand.push(tile);
         self.players[seat].hand.sort_unstable();
         self.log_event(|| ev_tsumo(seat as u8, tile));
@@ -550,6 +598,9 @@ impl GameEngine {
             if let Some(dt) = self.drawn_tile {
                 if (self.players[actor].waits_mask & (1u64 << dt.to_34().raw())) != 0 {
                     self.players[actor].riichi_furiten = true;
+                    if self.players[actor].riichi_furiten_tile.is_none() {
+                        self.players[actor].riichi_furiten_tile = Some(dt.to_34());
+                    }
                 }
             }
         }
@@ -560,7 +611,7 @@ impl GameEngine {
         if !(self.players[actor].riichi && tsumogiri) {
             self.players[actor].refresh_waits();
         }
-        self.players[actor].temp_furiten = false;
+        self.players[actor].clear_temp_furiten();
         self.players[actor].kuikae_forbidden.clear();
         self.players[actor].ippatsu = false;
         self.players[actor].first_turn_uninterrupted = false;
@@ -668,8 +719,13 @@ impl GameEngine {
                     .any(|a| a.action_type == ActionType::Ron);
                 if could_ron && act.action_type != ActionType::Ron {
                     self.players[seat].temp_furiten = true;
+                    self.players[seat].temp_furiten_tile = Some(tile.to_34());
+                    self.players[seat].temp_furiten_reason = 1;
                     if self.players[seat].riichi {
                         self.players[seat].riichi_furiten = true;
+                        if self.players[seat].riichi_furiten_tile.is_none() {
+                            self.players[seat].riichi_furiten_tile = Some(tile.to_34());
+                        }
                     }
                 }
                 chosen[seat] = Some(act);
@@ -703,15 +759,24 @@ impl GameEngine {
             return;
         }
 
-        // No Ron occurred! Update missed-win furiten for non-ronnable waiting hands (no-yaku waits)
+        // No Ron occurred! Update missed-win furiten for non-ronnable waiting hands (no-yaku or already furiten waits)
         for seat in 0..4 {
             if seat == from {
                 continue;
             }
             if self.is_waiting_on(seat, tile.to_34()) {
-                self.players[seat].temp_furiten = true;
-                if self.players[seat].riichi {
-                    self.players[seat].riichi_furiten = true;
+                let p = &mut self.players[seat];
+                if !p.temp_furiten {
+                    let already_fur = p.riichi_furiten || (p.waits_mask & p.discarded_mask) != 0;
+                    p.temp_furiten = true;
+                    p.temp_furiten_tile = Some(tile.to_34());
+                    p.temp_furiten_reason = if already_fur { 3 } else { 2 };
+                }
+                if p.riichi {
+                    p.riichi_furiten = true;
+                    if p.riichi_furiten_tile.is_none() {
+                        p.riichi_furiten_tile = Some(tile.to_34());
+                    }
                 }
             }
         }
@@ -803,12 +868,22 @@ impl GameEngine {
                 self.draw_for(from, true);
             }
             ResponseKind::Discard { from, tile } => {
-                // Missed-win furiten for no-yaku waits
+                // Missed-win furiten for no-yaku or already-furiten waits
                 for seat in 0..4 {
                     if seat != from && self.is_waiting_on(seat, tile.to_34()) {
-                        self.players[seat].temp_furiten = true;
-                        if self.players[seat].riichi {
-                            self.players[seat].riichi_furiten = true;
+                        let p = &mut self.players[seat];
+                        if !p.temp_furiten {
+                            let already_fur =
+                                p.riichi_furiten || (p.waits_mask & p.discarded_mask) != 0;
+                            p.temp_furiten = true;
+                            p.temp_furiten_tile = Some(tile.to_34());
+                            p.temp_furiten_reason = if already_fur { 3 } else { 2 };
+                        }
+                        if p.riichi {
+                            p.riichi_furiten = true;
+                            if p.riichi_furiten_tile.is_none() {
+                                p.riichi_furiten_tile = Some(tile.to_34());
+                            }
                         }
                     }
                 }
@@ -882,7 +957,7 @@ impl GameEngine {
             opened: true,
         });
         self.clear_all_ippatsu_and_first_turn();
-        self.players[actor].temp_furiten = false;
+        self.players[actor].clear_temp_furiten();
 
         self.log_event(|| {
             ev_call(
@@ -1527,6 +1602,215 @@ impl GameEngine {
         p.temp_furiten || p.riichi_furiten || (p.waits_mask & p.discarded_mask) != 0
     }
 
+    fn base_win_conditions(&self, seat: usize, is_tsumo: bool) -> WinConditions {
+        let p = &self.players[seat];
+        WinConditions {
+            tsumo: is_tsumo,
+            riichi: p.riichi && !p.double_riichi,
+            double_riichi: p.double_riichi,
+            ippatsu: p.ippatsu,
+            haitei: false,
+            houtei: false,
+            rinshan: false,
+            chankan: false,
+            tenhou: false,
+            chiihou: false,
+            seat_wind: self.seat_wind(seat),
+            round_wind: self.round_wind(),
+        }
+    }
+
+    /// Detailed furiten & yaku readiness report for UI display (Tenhou-style furiten + no-yaku alerts).
+    pub fn furiten_yaku_status(&self, seat: usize) -> FuritenYakuStatus {
+        let empty = FuritenYakuStatus {
+            is_tenpai: false,
+            is_furiten: false,
+            discard_furiten: false,
+            discard_furiten_tiles: Vec::new(),
+            temp_furiten: false,
+            temp_furiten_tile: None,
+            temp_furiten_reason: String::new(),
+            riichi_furiten: false,
+            riichi_furiten_tile: None,
+            yaku_status: "none".to_string(),
+            no_yaku_wait_tiles: Vec::new(),
+            wait_details: Vec::new(),
+        };
+        if seat >= 4 {
+            return empty;
+        }
+        let p = &self.players[seat];
+        // Active tenpai state when holding 3k+1 tiles, or when in Riichi (holding drawn tile before auto-tsumogiri)
+        let evaluate_current = p.hand.len() % 3 == 1 || p.riichi;
+        if !evaluate_current || p.waits_mask == 0 {
+            return empty;
+        }
+
+        let mut hand13 = p.hand.clone();
+        if hand13.len() % 3 == 2 {
+            if let Some(dt) = self.drawn_tile {
+                if let Some(pos) = hand13.iter().position(|&t| t == dt) {
+                    hand13.remove(pos);
+                }
+            } else {
+                hand13.pop();
+            }
+        }
+
+        let ron_cond = self.base_win_conditions(seat, false);
+        let tsumo_cond = self.base_win_conditions(seat, true);
+        let mut wait_details = Vec::new();
+        let mut discard_furiten_tiles = Vec::new();
+        let mut no_yaku_wait_tiles = Vec::new();
+        let mut ron_ok_count = 0usize;
+
+        for raw in 0u8..34 {
+            if (p.waits_mask & (1u64 << raw)) == 0 {
+                continue;
+            }
+            let t34 = Tile34::from_raw_unchecked(raw);
+            let rep = Tile136::from_raw_unchecked(raw * 4 + 1); // non-red representative
+            let ron_ok = can_win_with_yaku(&hand13, &p.melds, rep, &ron_cond, &self.rule);
+            let tsumo_ok = can_win_with_yaku(&hand13, &p.melds, rep, &tsumo_cond, &self.rule);
+            let in_disc = (p.discarded_mask & (1u64 << raw)) != 0;
+            let label = t34.to_string();
+            if in_disc {
+                discard_furiten_tiles.push(label.clone());
+            }
+            if ron_ok {
+                ron_ok_count += 1;
+            } else {
+                no_yaku_wait_tiles.push(label.clone());
+            }
+            wait_details.push(WaitYakuDetail {
+                tile: label,
+                ron_has_yaku: ron_ok,
+                tsumo_has_yaku: tsumo_ok,
+                in_discards: in_disc,
+            });
+        }
+
+        let discard_furiten = !discard_furiten_tiles.is_empty();
+        let temp_furiten = p.temp_furiten;
+        let riichi_furiten = p.riichi_furiten;
+        let is_furiten = discard_furiten || temp_furiten || riichi_furiten;
+
+        let temp_reason = match p.temp_furiten_reason {
+            1 => "passed_ron",
+            2 => "no_yaku",
+            3 => "already_furiten",
+            _ => "",
+        }
+        .to_string();
+
+        let yaku_status = if wait_details.is_empty() {
+            "none"
+        } else if ron_ok_count == wait_details.len() {
+            "ok"
+        } else if ron_ok_count > 0 {
+            "katagari"
+        } else if p.is_open() {
+            "no_yaku_open"
+        } else {
+            "no_yaku_closed"
+        }
+        .to_string();
+
+        FuritenYakuStatus {
+            is_tenpai: true,
+            is_furiten,
+            discard_furiten,
+            discard_furiten_tiles,
+            temp_furiten,
+            temp_furiten_tile: p.temp_furiten_tile.map(|t| t.to_string()),
+            temp_furiten_reason: temp_reason,
+            riichi_furiten,
+            riichi_furiten_tile: p.riichi_furiten_tile.map(|t| t.to_string()),
+            yaku_status,
+            no_yaku_wait_tiles,
+            wait_details,
+        }
+    }
+
+    /// Preview furiten & no-yaku warnings for each legal discard on `seat`'s 3k+2 turn.
+    pub fn discard_tenpai_warnings(&self, seat: usize) -> BTreeMap<String, DiscardTenpaiWarning> {
+        let mut out = BTreeMap::new();
+        if seat >= 4 {
+            return out;
+        }
+        let p = &self.players[seat];
+        if p.hand.len() % 3 != 2 || p.riichi {
+            return out;
+        }
+        let ron_cond = self.base_win_conditions(seat, false);
+        let mut seen_keys = std::collections::HashSet::new();
+        for act in &self.cached_legal[seat] {
+            if act.action_type != ActionType::Discard {
+                continue;
+            }
+            let Some(dt) = act.tile else { continue };
+            let key = dt.to_string();
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let mut hand13 = p.hand.clone();
+            if let Some(pos) = hand13.iter().position(|&t| t == dt) {
+                hand13.remove(pos);
+            } else {
+                continue;
+            }
+            let counts13 = tiles_to_counts34(&hand13);
+            let wmask = tenpai_waits_mask(&counts13, p.melds.len());
+            if wmask == 0 {
+                continue;
+            }
+            let new_disc_mask = p.discarded_mask | (1u64 << dt.to_34().raw());
+            let mut furiten_tiles = Vec::new();
+            let mut no_yaku_tiles = Vec::new();
+            let mut ron_ok_count = 0usize;
+            let mut total_waits = 0usize;
+
+            for raw in 0u8..34 {
+                if (wmask & (1u64 << raw)) == 0 {
+                    continue;
+                }
+                total_waits += 1;
+                let t34 = Tile34::from_raw_unchecked(raw);
+                let rep = Tile136::from_raw_unchecked(raw * 4 + 1);
+                if (new_disc_mask & (1u64 << raw)) != 0 {
+                    furiten_tiles.push(t34.to_string());
+                }
+                if can_win_with_yaku(&hand13, &p.melds, rep, &ron_cond, &self.rule) {
+                    ron_ok_count += 1;
+                } else {
+                    no_yaku_tiles.push(t34.to_string());
+                }
+            }
+            let would_be_furiten = !furiten_tiles.is_empty() || p.riichi_furiten;
+            let yaku_status = if ron_ok_count == total_waits {
+                "ok"
+            } else if ron_ok_count > 0 {
+                "katagari"
+            } else if p.is_open() {
+                "no_yaku_open"
+            } else {
+                "no_yaku_closed"
+            }
+            .to_string();
+
+            out.insert(
+                key,
+                DiscardTenpaiWarning {
+                    would_be_furiten,
+                    furiten_tiles,
+                    yaku_status,
+                    no_yaku_tiles,
+                },
+            );
+        }
+        out
+    }
+
     fn compute_response_legal(&self, seat: usize, kind: ResponseKind) -> Vec<Action> {
         let (from, tile) = match kind {
             ResponseKind::Discard { from, tile }
@@ -1863,5 +2147,83 @@ mod tests {
         for seat in 0..4u8 {
             assert!(dealers.contains(&seat), "dealer {seat} never rolled");
         }
+    }
+
+    #[test]
+    fn test_furiten_and_no_yaku_status_reporting() {
+        let mut env = GameEngine::new(
+            RuleConfig::tenhou("4p-red-east"),
+            "fur-test".to_string(),
+            false,
+        );
+        env.reset();
+
+        // Seat 1: open katagari (片听无役) — 23m 456p 456s 77s + open 234s waiting on 1m(no yaku) / 4m(Tanyao!)
+        env.players[1].hand = vec![
+            Tile136::from_raw_unchecked(1 * 4 + 1), // 2m
+            Tile136::from_raw_unchecked(2 * 4 + 1), // 3m
+            Tile136::from_raw_unchecked(12 * 4 + 1), // 4p
+            Tile136::from_raw_unchecked(13 * 4 + 1), // 5p
+            Tile136::from_raw_unchecked(14 * 4 + 1), // 6p
+            Tile136::from_raw_unchecked(21 * 4 + 1), // 4s
+            Tile136::from_raw_unchecked(22 * 4 + 1), // 5s
+            Tile136::from_raw_unchecked(23 * 4 + 1), // 6s
+            Tile136::from_raw_unchecked(24 * 4 + 1), // 7s
+            Tile136::from_raw_unchecked(24 * 4 + 2), // 7s
+        ];
+        env.players[1].melds = vec![Meld {
+            meld_type: MeldType::Chi,
+            tiles: vec![
+                Tile136::from_raw_unchecked(19 * 4 + 1), // 2s
+                Tile136::from_raw_unchecked(20 * 4 + 1), // 3s
+                Tile136::from_raw_unchecked(21 * 4 + 2), // 4s
+            ],
+            called_tile: Some(Tile136::from_raw_unchecked(19 * 4 + 1)),
+            from_who: Some(0),
+            opened: true,
+        }];
+        env.players[1].discarded_mask = 0;
+        env.players[1].refresh_waits();
+
+        let st = env.furiten_yaku_status(1);
+        assert!(st.is_tenpai);
+        assert!(!st.is_furiten);
+        assert_eq!(st.yaku_status, "katagari");
+        assert_eq!(st.no_yaku_wait_tiles, vec!["1m".to_string()]);
+
+        // Simulate discard furiten on 4m
+        env.players[1].discarded_mask |= 1u64 << 3; // 4m
+        let st2 = env.furiten_yaku_status(1);
+        assert!(st2.is_furiten && st2.discard_furiten);
+        assert_eq!(st2.discard_furiten_tiles, vec!["4m".to_string()]);
+
+        // Simulate open no-yaku hand (123m 456p 789s 11z + open 234p waiting on 1z — Wait: seat 1 is South, 1z is East (round wind!), use 3z West instead!)
+        env.players[1].hand = vec![
+            Tile136::from_raw_unchecked(0 * 4 + 1),  // 1m
+            Tile136::from_raw_unchecked(1 * 4 + 1),  // 2m
+            Tile136::from_raw_unchecked(2 * 4 + 1),  // 3m
+            Tile136::from_raw_unchecked(12 * 4 + 1), // 4p
+            Tile136::from_raw_unchecked(13 * 4 + 1), // 5p
+            Tile136::from_raw_unchecked(14 * 4 + 1), // 6p
+            Tile136::from_raw_unchecked(24 * 4 + 1), // 7s
+            Tile136::from_raw_unchecked(25 * 4 + 1), // 8s
+            Tile136::from_raw_unchecked(26 * 4 + 1), // 9s
+            Tile136::from_raw_unchecked(29 * 4 + 1), // W (3z) tanki
+        ];
+        env.players[1].discarded_mask = 0;
+        env.players[1].refresh_waits();
+        let st3 = env.furiten_yaku_status(1);
+        assert!(st3.is_tenpai);
+        assert_eq!(st3.yaku_status, "no_yaku_open");
+        assert_eq!(st3.no_yaku_wait_tiles, vec!["W".to_string()]);
+
+        // Simulate temp furiten from no_yaku
+        env.players[1].temp_furiten = true;
+        env.players[1].temp_furiten_tile = Some(Tile34::from_raw_unchecked(29));
+        env.players[1].temp_furiten_reason = 2;
+        let st4 = env.furiten_yaku_status(1);
+        assert!(st4.is_furiten && st4.temp_furiten);
+        assert_eq!(st4.temp_furiten_reason, "no_yaku");
+        assert_eq!(st4.temp_furiten_tile.as_deref(), Some("W"));
     }
 }

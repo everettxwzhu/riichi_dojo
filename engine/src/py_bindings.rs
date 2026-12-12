@@ -742,6 +742,18 @@ impl PyRiichiEnv {
             .as_ref()
             .and_then(|r| serde_json::to_string(r).ok())
     }
+
+    /// Detailed furiten (discard / temporary / riichi) & per-wait yaku readiness JSON for `seat`.
+    fn furiten_status_json(&self, seat: usize) -> String {
+        serde_json::to_string(&self.engine.furiten_yaku_status(seat))
+            .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Per-discard tenpai furiten / no-yaku preview warnings JSON for `seat`'s 3k+2 turn.
+    fn discard_tenpai_warnings_json(&self, seat: usize) -> String {
+        serde_json::to_string(&self.engine.discard_tenpai_warnings(seat))
+            .unwrap_or_else(|_| "{}".to_string())
+    }
 }
 
 #[pyfunction]

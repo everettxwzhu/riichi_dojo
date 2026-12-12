@@ -478,6 +478,7 @@ export default function App() {
                 shanten={gameState.shanten}
                 isTenpai={gameState.is_tenpai}
                 waits={gameState.waits}
+                furitenStatus={gameState.furiten_status}
                 lastBanner={gameState.last_banner}
                 roundSummary={gameState.round_summary}
                 gameSummary={gameState.game_summary}

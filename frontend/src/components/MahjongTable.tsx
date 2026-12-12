@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Trophy } from 'lucide-react';
+import { AlertTriangle, Eye, Trophy } from 'lucide-react';
 import { TILE_ZH, WIND_ZH } from '../api';
 import type {
   CoachAdvice,
   DiscardHint,
   DiscardItem,
+  FuritenStatus,
   LegalActionItem,
   MeldItem,
   RoundSummary,
@@ -33,6 +34,7 @@ interface MahjongTableProps {
   shanten?: number;
   isTenpai?: boolean;
   waits?: WaitTile[];
+  furitenStatus?: FuritenStatus | null;
   lastBanner?: { id?: number; seat: number; text: string; kind: string; step_id: number } | null;
   roundSummary?: RoundSummary | null;
   gameSummary?: TableState['game_summary'];
@@ -168,6 +170,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   shanten = 0,
   isTenpai = false,
   waits = [],
+  furitenStatus = null,
   lastBanner,
   roundSummary,
   gameSummary,
@@ -352,10 +355,32 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               </span>
               {waits.length > 0 && isTenpai && (
                 <div className="flex flex-wrap items-center gap-1 border-l border-white/15 pl-1.5">
-                  {waits.slice(0, 4).map((w) => (
-                    <span key={w.tile} className="inline-flex items-center gap-0.5 bg-white/10 rounded px-1 py-0.5">
+                  {waits.slice(0, 6).map((w) => (
+                    <span
+                      key={w.tile}
+                      className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 ${
+                        w.in_discards
+                          ? 'bg-red-500/30 ring-1 ring-red-400/80'
+                          : w.ron_has_yaku === false
+                            ? 'bg-amber-500/25 ring-1 ring-amber-400/70'
+                            : 'bg-white/10'
+                      }`}
+                      title={
+                        w.in_discards
+                          ? `${TILE_ZH[w.tile] || w.tile}：已切出（舍牌振听）`
+                          : w.ron_has_yaku === false
+                            ? `${TILE_ZH[w.tile] || w.tile}：荣和无役`
+                            : `${TILE_ZH[w.tile] || w.tile}：余 ${w.remaining} 枚`
+                      }
+                    >
                       <TileSvg pai={w.tile} size="xs" />
                       <span className="text-[10px] text-amber-200 font-mono">{w.remaining}</span>
+                      {w.in_discards && (
+                        <span className="text-[9px] font-black text-red-200 bg-red-600/80 rounded px-0.5">振</span>
+                      )}
+                      {!w.in_discards && w.ron_has_yaku === false && (
+                        <span className="text-[9px] font-bold text-amber-950 bg-amber-300 rounded px-0.5">无役</span>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -701,6 +726,26 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               <span className="text-stone-400">
                 {hoveredHint.is_tenpai ? '待牌' : '进张'} {hoveredHint.ukeire_total} 枚
               </span>
+              {hoveredHint.is_tenpai && hoveredHint.would_be_furiten && (
+                <span className="px-1.5 py-0.5 rounded bg-red-600/90 border border-red-300/70 text-[10px] font-bold text-white">
+                  ⚠ 切后振听
+                </span>
+              )}
+              {hoveredHint.is_tenpai && hoveredHint.yaku_status === 'no_yaku_open' && (
+                <span className="px-1.5 py-0.5 rounded bg-orange-600/90 border border-orange-300/70 text-[10px] font-bold text-white">
+                  ⚠ 副露无役
+                </span>
+              )}
+              {hoveredHint.is_tenpai && hoveredHint.yaku_status === 'no_yaku_closed' && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/30 border border-amber-300/70 text-[10px] font-bold text-amber-200">
+                  门前无役
+                </span>
+              )}
+              {hoveredHint.is_tenpai && hoveredHint.yaku_status === 'katagari' && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/30 border border-amber-300/70 text-[10px] font-bold text-amber-200">
+                  片听无役
+                </span>
+              )}
               {hoveredHint.waits.length > 0 && (
                 <div className="flex items-center gap-1 ml-1">
                   {hoveredHint.waits.slice(0, 7).map((w) => (
@@ -852,31 +897,69 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
 
-        {/* === CLASSIC TENHOU HORIZONTAL TOGGLES + RIICHI STATUS === */}
-        {tenhouToggles && onToggle && status === 'playing' && (
-          <div className="absolute bottom-[106px] left-[16px] z-20 flex items-center gap-2.5">
-            <div className="flex items-center gap-3 bg-[#081c17]/80 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-stone-200 whitespace-nowrap">
-              {(
-                [
-                  ['auto_win', '自动和牌'],
-                  ['no_call', '不鸣牌'],
-                  ['auto_tsumogiri', '自动摸切'],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer hover:text-white">
-                  <input
-                    type="checkbox"
-                    checked={tenhouToggles[key]}
-                    onChange={(e) => onToggle(key, e.target.checked)}
-                    className="accent-emerald-500 cursor-pointer"
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
+        {/* === CLASSIC TENHOU HORIZONTAL TOGGLES + RIICHI / FURITEN / NO-YAKU STATUS === */}
+        {status === 'playing' && (
+          <div className="absolute bottom-[106px] left-[16px] z-20 flex flex-wrap items-center gap-2 max-w-[740px]">
+            {tenhouToggles && onToggle && (
+              <div className="flex items-center gap-3 bg-[#081c17]/80 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-stone-200 whitespace-nowrap">
+                {(
+                  [
+                    ['auto_win', '自动和牌'],
+                    ['no_call', '不鸣牌'],
+                    ['auto_tsumogiri', '自动摸切'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="inline-flex items-center gap-1.5 cursor-pointer hover:text-white">
+                    <input
+                      type="checkbox"
+                      checked={tenhouToggles[key]}
+                      onChange={(e) => onToggle(key, e.target.checked)}
+                      className="accent-emerald-500 cursor-pointer"
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+
             {pBottom?.is_riichi && (
               <div className="bg-amber-600/30 border border-amber-400/70 text-amber-200 rounded-lg px-2.5 py-1.5 text-xs font-bold whitespace-nowrap">
                 立直中 · 自动摸切
+              </div>
+            )}
+
+            {/* Tenhou-style Furiten Red Alert (always shown in Pure Play & Live Coach!) */}
+            {furitenStatus?.is_furiten && (
+              <div
+                className="inline-flex items-center gap-1.5 bg-red-700/92 border border-red-300/85 text-white rounded-lg px-2.5 py-1 text-xs font-bold shadow-[0_0_16px_rgba(239,68,68,0.65)]"
+                title={furitenStatus.furiten_detail}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                <span className="whitespace-nowrap">{furitenStatus.furiten_label || '振听'}</span>
+                {furitenStatus.furiten_detail && (
+                  <span className="text-[11px] font-normal text-red-100/95 border-l border-white/25 pl-1.5 max-w-[260px] truncate">
+                    {furitenStatus.furiten_detail}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* No-Yaku / Katagari Warning Badge (always shown when tenpai without Ron yaku!) */}
+            {furitenStatus?.yaku_label && (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold border ${
+                  furitenStatus.yaku_status === 'no_yaku_open'
+                    ? 'bg-orange-700/90 border-orange-300/85 text-white shadow-[0_0_14px_rgba(249,115,22,0.55)]'
+                    : 'bg-amber-600/35 border-amber-400/75 text-amber-100'
+                }`}
+                title={furitenStatus.yaku_detail}
+              >
+                <span className="whitespace-nowrap">{furitenStatus.yaku_label}</span>
+                {furitenStatus.yaku_detail && (
+                  <span className="text-[11px] font-normal opacity-90 border-l border-white/25 pl-1.5 max-w-[230px] truncate">
+                    {furitenStatus.yaku_detail}
+                  </span>
+                )}
               </div>
             )}
           </div>

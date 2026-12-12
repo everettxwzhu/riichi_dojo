@@ -41,6 +41,7 @@ from backend.tiles import (
     normalize_mjai_key,
     tid_to_mjai,
     tile_sort_key,
+    tile_zh,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -541,6 +542,7 @@ class GameSession:
         shanten = 0
         is_tenpai = False
         waits: list[dict[str, Any]] = []
+        furiten_status: Optional[dict[str, Any]] = None
 
         if human_seat >= 0:
             my_hand_tids = list(self.env.hands[human_seat])
@@ -555,6 +557,17 @@ class GameSession:
                 discard_tids = [a.tile for a in raw_legal if a.action_type == ActionType.DISCARD and a.tile is not None]
                 if discard_tids and len(my_hand_tids) % 3 == 2:
                     discard_hints = compute_discard_hints(my_hand_tids, discard_tids, len(self.env.melds[human_seat]), visible)
+                    # Attach Rust-verified tenpai furiten / no-yaku pre-discard warnings
+                    try:
+                        dw_map = json.loads(self.env.discard_tenpai_warnings_json(human_seat))
+                        for pai_key, warn in dw_map.items():
+                            if pai_key in discard_hints:
+                                discard_hints[pai_key]["would_be_furiten"] = bool(warn.get("would_be_furiten", False))
+                                discard_hints[pai_key]["furiten_tiles"] = list(warn.get("furiten_tiles") or [])
+                                discard_hints[pai_key]["yaku_status"] = str(warn.get("yaku_status", "ok"))
+                                discard_hints[pai_key]["no_yaku_tiles"] = list(warn.get("no_yaku_tiles") or [])
+                    except Exception:
+                        pass
                     # Best shanten achievable after a discard
                     if discard_hints:
                         shanten = min(h["shanten"] for h in discard_hints.values())
@@ -565,6 +578,83 @@ class GameSession:
             elif len(my_hand_tids) % 3 == 1:
                 shanten, waits = compute_shanten_and_waits(my_hand_tids, len(self.env.melds[human_seat]), visible)
                 is_tenpai = shanten == 0
+
+            # Query exact Rust furiten (discard / temp / riichi) & per-wait yaku readiness
+            try:
+                raw_fur = json.loads(self.env.furiten_status_json(human_seat))
+            except Exception:
+                raw_fur = None
+
+            if isinstance(raw_fur, dict) and raw_fur.get("is_tenpai"):
+                detail_by_tile = {d["tile"]: d for d in (raw_fur.get("wait_details") or [])}
+                for w in waits:
+                    info = detail_by_tile.get(w["tile"])
+                    if info:
+                        w["ron_has_yaku"] = bool(info.get("ron_has_yaku", True))
+                        w["tsumo_has_yaku"] = bool(info.get("tsumo_has_yaku", True))
+                        w["in_discards"] = bool(info.get("in_discards", False))
+
+                is_fur = bool(raw_fur.get("is_furiten", False))
+                disc_fur = bool(raw_fur.get("discard_furiten", False))
+                temp_fur = bool(raw_fur.get("temp_furiten", False))
+                riichi_fur = bool(raw_fur.get("riichi_furiten", False))
+                disc_tiles: list[str] = list(raw_fur.get("discard_furiten_tiles") or [])
+                temp_tile = raw_fur.get("temp_furiten_tile")
+                temp_reason = str(raw_fur.get("temp_furiten_reason") or "")
+                riichi_tile = raw_fur.get("riichi_furiten_tile")
+
+                fur_tags: list[str] = []
+                fur_details: list[str] = []
+                if riichi_fur:
+                    fur_tags.append("立直振听")
+                    rt_zh = f"（过牌 {tile_zh(riichi_tile)}）" if riichi_tile else ""
+                    fur_details.append(f"立直后过牌{rt_zh}，本局永久不可荣和，仅可自摸")
+                if temp_fur and not riichi_fur:
+                    fur_tags.append("同巡振听")
+                    tt_zh = tile_zh(temp_tile) if temp_tile else "听牌"
+                    if temp_reason == "passed_ron":
+                        fur_details.append(f"本巡能胡未胡（过水 {tt_zh}），下次摸牌前不可荣和")
+                    elif temp_reason == "no_yaku":
+                        fur_details.append(f"本巡 {tt_zh} 无役未能荣和，下次摸牌前不可荣和")
+                    else:
+                        fur_details.append(f"本巡错过 {tt_zh}，下次摸牌前不可荣和")
+                if disc_fur:
+                    fur_tags.append("舍牌振听")
+                    dt_str = "、".join(tile_zh(t) for t in disc_tiles[:3])
+                    fur_details.append(f"牌河曾切听牌 {dt_str}，不可荣和，仅可自摸")
+
+                yaku_st = str(raw_fur.get("yaku_status") or "none")
+                no_yaku_tiles: list[str] = list(raw_fur.get("no_yaku_wait_tiles") or [])
+                yaku_label = ""
+                yaku_detail = ""
+                if yaku_st == "no_yaku_open":
+                    yaku_label = "副露无役"
+                    yaku_detail = "当前无役，荣和与自摸均无法和牌（仅海底/河底/岭上/抢杠例外）"
+                elif yaku_st == "no_yaku_closed":
+                    yaku_label = "门前无役"
+                    yaku_detail = "当前门前无役不可荣和，需立直或自摸才可和牌"
+                elif yaku_st == "katagari":
+                    ny_str = "、".join(tile_zh(t) for t in no_yaku_tiles[:3])
+                    yaku_label = "片听无役"
+                    yaku_detail = f"{ny_str} 荣和无役（若他家打出将触发同巡振听）"
+
+                furiten_status = {
+                    "is_tenpai": True,
+                    "is_furiten": is_fur,
+                    "discard_furiten": disc_fur,
+                    "discard_furiten_tiles": disc_tiles,
+                    "temp_furiten": temp_fur,
+                    "temp_furiten_tile": temp_tile,
+                    "temp_furiten_reason": temp_reason,
+                    "riichi_furiten": riichi_fur,
+                    "riichi_furiten_tile": riichi_tile,
+                    "furiten_label": "+".join(fur_tags) if fur_tags else "",
+                    "furiten_detail": "；".join(fur_details),
+                    "yaku_status": yaku_st,
+                    "yaku_label": yaku_label,
+                    "yaku_detail": yaku_detail,
+                    "no_yaku_wait_tiles": no_yaku_tiles,
+                }
 
         advice_to_send = self.current_coach_advice if self.coach_mode == "live" else None
 
@@ -594,6 +684,7 @@ class GameSession:
             shanten=shanten,
             is_tenpai=is_tenpai,
             waits=waits,
+            furiten_status=furiten_status,
             last_banner=self.last_banner,
             round_summary=self.round_summary,
             game_summary=self.game_summary,

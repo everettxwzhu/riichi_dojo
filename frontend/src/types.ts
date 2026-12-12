@@ -75,6 +75,27 @@ export interface SeatView {
 export interface WaitTile {
   tile: string;
   remaining: number;
+  ron_has_yaku?: boolean;
+  tsumo_has_yaku?: boolean;
+  in_discards?: boolean;
+}
+
+export interface FuritenStatus {
+  is_tenpai: boolean;
+  is_furiten: boolean;
+  discard_furiten: boolean;
+  discard_furiten_tiles: string[];
+  temp_furiten: boolean;
+  temp_furiten_tile: string | null;
+  temp_furiten_reason: '' | 'passed_ron' | 'no_yaku' | 'already_furiten';
+  riichi_furiten: boolean;
+  riichi_furiten_tile: string | null;
+  furiten_label: string;
+  furiten_detail: string;
+  yaku_status: 'none' | 'ok' | 'katagari' | 'no_yaku_closed' | 'no_yaku_open';
+  yaku_label: string;
+  yaku_detail: string;
+  no_yaku_wait_tiles: string[];
 }
 
 export interface DiscardHint {
@@ -82,6 +103,10 @@ export interface DiscardHint {
   is_tenpai: boolean;
   waits: WaitTile[];
   ukeire_total: number;
+  would_be_furiten?: boolean;
+  furiten_tiles?: string[];
+  yaku_status?: 'ok' | 'katagari' | 'no_yaku_closed' | 'no_yaku_open';
+  no_yaku_tiles?: string[];
 }
 
 export interface CandidateAdvice {
@@ -193,6 +218,7 @@ export interface TableState {
   shanten: number;
   is_tenpai: boolean;
   waits: WaitTile[];
+  furiten_status?: FuritenStatus | null;
   last_banner: { id?: number; seat: number; text: string; kind: string; step_id: number } | null;
   round_summary: RoundSummary | null;
   game_summary: GameSummary | null;

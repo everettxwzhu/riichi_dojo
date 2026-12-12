@@ -177,6 +177,7 @@ class TableState(BaseModel):
     shanten: int = 0
     is_tenpai: bool = False
     waits: list[dict[str, Any]] = Field(default_factory=list)
+    furiten_status: Optional[dict[str, Any]] = None
     last_banner: Optional[dict[str, Any]] = None
     round_summary: Optional[RoundSummary] = None
     game_summary: Optional[GameSummary] = None
