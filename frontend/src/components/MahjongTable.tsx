@@ -59,11 +59,38 @@ const CANVAS_H = 760;
 
 const RiichiStick: React.FC<{ vertical?: boolean }> = ({ vertical = false }) => (
   <div
-    className={`bg-stone-100 rounded-full shadow-md flex items-center justify-center border border-stone-400/80 ${
-      vertical ? 'w-[7px] h-[78px]' : 'h-[7px] w-[78px]'
+    title="立直棒（1000点）"
+    className={`riichi-stick-appear relative rounded-full flex items-center justify-center shrink-0 ${
+      vertical ? 'w-[13px] h-[136px]' : 'h-[13px] w-[136px]'
     }`}
+    style={{
+      background: vertical
+        ? 'linear-gradient(90deg, #ffffff 0%, #f7f4ea 48%, #d9d1bc 100%)'
+        : 'linear-gradient(180deg, #ffffff 0%, #f7f4ea 52%, #d9d1bc 100%)',
+      border: '1.5px solid #9a8f75',
+      boxShadow:
+        '0 0 12px rgba(248, 113, 113, 0.55), 0 0 4px rgba(251, 191, 36, 0.45), 0 3px 6px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+    }}
   >
-    <div className="w-[5px] h-[5px] rounded-full bg-red-600" />
+    {/* Subtle decorative end notches like real 1000-pt Tenbou */}
+    <span
+      className={`absolute rounded-full bg-stone-400/55 ${
+        vertical ? 'top-[14px] w-[5px] h-[1.5px]' : 'left-[14px] h-[5px] w-[1.5px]'
+      }`}
+    />
+    <span
+      className={`absolute rounded-full bg-stone-400/55 ${
+        vertical ? 'bottom-[14px] w-[5px] h-[1.5px]' : 'right-[14px] h-[5px] w-[1.5px]'
+      }`}
+    />
+    {/* Iconic bold crimson center dot */}
+    <div
+      className="w-[8.5px] h-[8.5px] rounded-full"
+      style={{
+        background: 'radial-gradient(circle at 35% 35%, #ff6b6b 0%, #dc2626 55%, #991b1b 100%)',
+        boxShadow: '0 0 5px rgba(239, 68, 68, 0.85)',
+      }}
+    />
   </div>
 );
 
@@ -96,7 +123,7 @@ const RiverGrid: React.FC<{
                   size="river"
                   rotated={d.is_riichi}
                   dimmed={d.tsumogiri}
-                  highlight={isNewest ? 'last' : 'none'}
+                  highlight={isNewest ? 'last' : d.is_riichi ? 'riichi' : 'none'}
                 />
               </div>
             );
@@ -437,7 +464,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             </span>
             <span className="font-medium max-w-[140px] truncate">{pTop.name}</span>
             {pTop.is_riichi && (
-              <span className="text-[10px] px-1 bg-amber-500/25 text-amber-300 border border-amber-400/40 rounded">
+              <span className="text-[10px] px-1.5 py-0.2 bg-gradient-to-r from-red-600 to-amber-500 text-white font-extrabold border border-amber-200/80 rounded shadow-[0_0_10px_rgba(239,68,68,0.65)]">
                 立直
               </span>
             )}
@@ -473,7 +500,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               </span>
               <span className="font-medium max-w-[100px] truncate">{pLeft.name}</span>
               {pLeft.is_riichi && (
-                <span className="text-[10px] px-1 bg-amber-500/25 text-amber-300 border border-amber-400/40 rounded">
+                <span className="text-[10px] px-1.5 py-0.2 bg-gradient-to-r from-red-600 to-amber-500 text-white font-extrabold border border-amber-200/80 rounded shadow-[0_0_10px_rgba(239,68,68,0.65)]">
                   立直
                 </span>
               )}
@@ -517,7 +544,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               </span>
               <span className="font-medium max-w-[100px] truncate">{pRight.name}</span>
               {pRight.is_riichi && (
-                <span className="text-[10px] px-1 bg-amber-500/25 text-amber-300 border border-amber-400/40 rounded">
+                <span className="text-[10px] px-1.5 py-0.2 bg-gradient-to-r from-red-600 to-amber-500 text-white font-extrabold border border-amber-200/80 rounded shadow-[0_0_10px_rgba(239,68,68,0.65)]">
                   立直
                 </span>
               )}
@@ -532,46 +559,46 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
 
-        {/* === CENTER COMPASS + 4 FLUSH TENHOU RIVERS (centered at x=520, y=332) === */}
-        {/* Top River (对家牌河, rotated 180°, sits directly above center square y=58..214) */}
-        <div className="absolute left-1/2 -translate-x-1/2 top-[56px] flex flex-col items-center">
+        {/* === CENTER COMPASS + 4 FLUSH TENHOU RIVERS + DEDICATED 17px RIICHI STICK GUTTERS (centered at x=520, y=336) === */}
+        {/* Top River (对家牌河, rotated 180°, y=54..210, followed by 17px dedicated Riichi stick trough y=210..227) */}
+        <div className="absolute left-1/2 -translate-x-1/2 top-[54px] flex flex-col items-center">
           <div style={{ transform: 'rotate(180deg)' }}>
             <RiverGrid discards={pTop?.discards || []} isLastActiveSeat={currentTurn === pTop?.seat} />
           </div>
-          <div className="h-[10px] flex items-center justify-center">
+          <div className="h-[17px] flex items-center justify-center z-20">
             {pTop?.is_riichi && <RiichiStick />}
           </div>
         </div>
 
-        {/* Bottom River (自家牌河, sits directly below center square y=452..610) */}
-        <div className="absolute left-1/2 -translate-x-1/2 top-[446px] flex flex-col items-center">
-          <div className="h-[10px] flex items-center justify-center">
+        {/* Bottom River (自家牌河, 17px dedicated Riichi stick trough y=445..462, river y=462..618) */}
+        <div className="absolute left-1/2 -translate-x-1/2 top-[445px] flex flex-col items-center">
+          <div className="h-[17px] flex items-center justify-center z-20">
             {pBottom?.is_riichi && <RiichiStick />}
           </div>
           <RiverGrid discards={pBottom?.discards || []} isLastActiveSeat={currentTurn === pBottom?.seat} />
         </div>
 
-        {/* Left River (上家牌河, rotated 90°, right edge hugs center square x=401) */}
+        {/* Left River (上家牌河, rotated 90°, x=238..394, followed by 17px Riichi stick trough x=394..411) */}
         <div
-          className="absolute top-[332px] -translate-y-1/2 flex items-center"
-          style={{ left: 235 }}
+          className="absolute top-[336px] -translate-y-1/2 flex items-center"
+          style={{ left: 238 }}
         >
           <div className="w-[156px] h-[238px] flex items-center justify-center">
             <div style={{ transform: 'rotate(90deg)' }}>
               <RiverGrid discards={pLeft?.discards || []} isLastActiveSeat={currentTurn === pLeft?.seat} />
             </div>
           </div>
-          <div className="w-[10px] flex items-center justify-center">
+          <div className="w-[17px] flex items-center justify-center z-20">
             {pLeft?.is_riichi && <RiichiStick vertical />}
           </div>
         </div>
 
-        {/* Right River (下家牌河, rotated -90°, left edge hugs center square x=639) */}
+        {/* Right River (下家牌河, rotated -90°, 17px Riichi stick trough x=629..646, river x=646..802) */}
         <div
-          className="absolute top-[332px] -translate-y-1/2 flex items-center"
-          style={{ left: 639 }}
+          className="absolute top-[336px] -translate-y-1/2 flex items-center"
+          style={{ left: 629 }}
         >
-          <div className="w-[10px] flex items-center justify-center">
+          <div className="w-[17px] flex items-center justify-center z-20">
             {pRight?.is_riichi && <RiichiStick vertical />}
           </div>
           <div className="w-[156px] h-[238px] flex items-center justify-center">
@@ -581,19 +608,21 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         </div>
 
-        {/* Classic Tenhou Center Square Compass (238x238, exact width match to 6-tile river!) */}
+        {/* Classic Tenhou Center Square Compass (218x218 centered at x=520, y=336 -> clean 17px Riichi gutter on all 4 sides!) */}
         <button
           type="button"
           onClick={() => setShowDiff((v) => !v)}
           title="点击切换点数 / 点差显示"
-          className="absolute left-1/2 top-[332px] -translate-x-1/2 -translate-y-1/2 z-10 w-[238px] h-[238px] rounded-[10px] bg-[#071814] border-2 border-[#235c4e] shadow-[0_8px_30px_rgba(0,0,0,0.55)] flex flex-col items-center justify-between p-2.5 hover:border-emerald-400/70 transition-colors cursor-pointer"
+          className="absolute left-1/2 top-[336px] -translate-x-1/2 -translate-y-1/2 z-10 w-[218px] h-[218px] rounded-[10px] bg-[#071814] border-2 border-[#235c4e] shadow-[0_8px_30px_rgba(0,0,0,0.55)] flex flex-col items-center justify-between p-2 hover:border-emerald-400/70 transition-colors cursor-pointer"
         >
           {/* Top seat (对家) */}
           <div
-            className={`w-full flex items-center justify-center gap-2 py-1 rounded transition-colors ${
+            className={`w-full flex items-center justify-center gap-1.5 py-1 rounded transition-colors ${
               currentTurn === pTop?.seat
                 ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/60'
-                : 'text-stone-300'
+                : pTop?.is_riichi
+                  ? 'bg-red-950/55 text-red-100 ring-1 ring-red-400/70'
+                  : 'text-stone-300'
             }`}
           >
             <span
@@ -606,15 +635,20 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             <span className="font-mono text-base font-bold tabular-nums tracking-tight">
               {formatScore(pTop?.score ?? 25000, false)}
             </span>
+            {pTop?.is_riichi && (
+              <span className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.95)]" title="立直中" />
+            )}
           </div>
 
           {/* Middle row: Left | Center Round & Remaining | Right */}
           <div className="w-full flex items-center justify-between gap-1">
             <div
-              className={`flex flex-col items-center px-1.5 py-1.5 rounded min-w-[54px] ${
+              className={`flex flex-col items-center px-1.5 py-1.5 rounded min-w-[52px] ${
                 currentTurn === pLeft?.seat
                   ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/60'
-                  : 'text-stone-300'
+                  : pLeft?.is_riichi
+                    ? 'bg-red-950/55 text-red-100 ring-1 ring-red-400/70'
+                    : 'text-stone-300'
               }`}
             >
               <span
@@ -630,7 +664,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             </div>
 
             <div className="flex flex-col items-center justify-center text-center">
-              <div className="text-[22px] font-black text-amber-100 tracking-wider leading-none">
+              <div className="text-[21px] font-black text-amber-100 tracking-wider leading-none">
                 {kyokuLabel}
               </div>
               <div className="text-xs text-emerald-300 font-mono font-semibold mt-1.5">
@@ -644,10 +678,12 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             </div>
 
             <div
-              className={`flex flex-col items-center px-1.5 py-1.5 rounded min-w-[54px] ${
+              className={`flex flex-col items-center px-1.5 py-1.5 rounded min-w-[52px] ${
                 currentTurn === pRight?.seat
                   ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-400/60'
-                  : 'text-stone-300'
+                  : pRight?.is_riichi
+                    ? 'bg-red-950/55 text-red-100 ring-1 ring-red-400/70'
+                    : 'text-stone-300'
               }`}
             >
               <span
@@ -665,10 +701,12 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
 
           {/* Bottom seat (自家) */}
           <div
-            className={`w-full flex items-center justify-center gap-2 py-1 rounded transition-colors ${
+            className={`w-full flex items-center justify-center gap-1.5 py-1 rounded transition-colors ${
               currentTurn === pBottom?.seat
                 ? 'bg-amber-400/25 text-amber-100 ring-1 ring-amber-400/70'
-                : 'text-stone-100'
+                : pBottom?.is_riichi
+                  ? 'bg-red-950/55 text-red-100 ring-1 ring-red-400/70'
+                  : 'text-stone-100'
             }`}
           >
             <span
@@ -681,6 +719,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             <span className="font-mono text-base font-extrabold tabular-nums tracking-tight">
               {formatScore(pBottom?.score ?? 25000, true)}
             </span>
+            {pBottom?.is_riichi && (
+              <span className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.95)]" title="立直中" />
+            )}
           </div>
         </button>
 
