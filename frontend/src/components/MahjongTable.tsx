@@ -1152,7 +1152,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             </div>
 
             <div className="mt-6 flex items-center justify-end gap-3">
-              {onOpenReview && (
+              {onOpenReview && gameSummary.replay_id && (
                 <button
                   type="button"
                   onClick={() => onOpenReview(gameSummary.replay_id)}

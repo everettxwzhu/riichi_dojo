@@ -278,11 +278,14 @@ class GameSession:
         prebuilt_env: Optional[tuple[Any, dict[int, Any]]] = None,
         prior_mjai_log: Optional[list[dict[str, Any]]] = None,
         player_names_override: Optional[list[str]] = None,
+        game_id_override: Optional[str] = None,
         persist_checkpoint: bool = True,
+        persist_replay: bool = True,
     ):
-        self.game_id = uuid.uuid4().hex[:10]
+        self.game_id = game_id_override or uuid.uuid4().hex[:10]
         self.config = config
         self.persist_checkpoint = persist_checkpoint
+        self.persist_replay = persist_replay
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if prebuilt_env is not None:
             self.env, self.obs_dict = prebuilt_env
@@ -1234,6 +1237,8 @@ class GameSession:
         )
 
     def _save_replay(self) -> str:
+        if not self.persist_replay:
+            return ""
         if self.replay_saved:
             return self.game_id
         self.replay_saved = True
@@ -1735,7 +1740,9 @@ def _restore_session_from_checkpoint(ckpt: dict[str, Any]) -> GameSession:
         prebuilt_env=(env, obs_dict),
         prior_mjai_log=prior_events,
         player_names_override=ckpt.get("player_names"),
+        game_id_override=ckpt.get("game_id"),
         persist_checkpoint=True,
+        persist_replay=True,
     )
     session.step_id = int(ckpt.get("step_id", 0))
     if isinstance(ckpt.get("tenhou_toggles"), dict):
@@ -1859,7 +1866,7 @@ class GameManager:
             coach_mode=coach_mode,  # type: ignore[arg-type]
             ai_delay_ms=ai_delay_ms,
         )
-        session = GameSession(cfg, prebuilt_env=prebuilt, persist_checkpoint=False)
+        session = GameSession(cfg, prebuilt_env=prebuilt, persist_checkpoint=False, persist_replay=False)
         self.sessions[session.game_id] = session
         return session
 
