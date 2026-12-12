@@ -21,6 +21,7 @@ import type {
   ScoreQuizProblem,
 } from '../types';
 import { LlmShareModal } from './LlmShareModal';
+import { MeldStrip } from './MeldStrip';
 import { TileSvg } from './TileSvg';
 
 interface TrainingDojoProps {
@@ -389,15 +390,14 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                           )}
                         </div>
                         {p.melds.length > 0 && (
-                          <div className="flex items-center gap-2 pt-0.5">
+                          <div className="flex items-end gap-2 pt-0.5">
                             <span className="text-[10px] text-stone-400">副露：</span>
-                            {p.melds.map((m, mi) => (
-                              <div key={mi} className="flex items-center gap-0.5">
-                                {m.tiles.map((t, ti) => (
-                                  <TileSvg key={ti} pai={t} size="xs" />
-                                ))}
-                              </div>
-                            ))}
+                            <MeldStrip
+                              melds={p.melds}
+                              ownerSeat={p.seat}
+                              tileSize="xs"
+                              playerNames={nkProb.snapshot.players.map((pl) => pl.name)}
+                            />
                           </div>
                         )}
                       </div>
@@ -765,13 +765,7 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
               </div>
               {scProb.melds.length > 0 && (
                 <div className="flex items-end gap-2 ml-2 pl-2 border-l border-white/15">
-                  {scProb.melds.map((m, mi) => (
-                    <div key={mi} className="flex items-end gap-0.5">
-                      {m.tiles.map((t, ti) => (
-                        <TileSvg key={ti} pai={t} size="md" />
-                      ))}
-                    </div>
-                  ))}
+                  <MeldStrip melds={scProb.melds} tileSize="md" />
                 </div>
               )}
             </div>

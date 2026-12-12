@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, HelpCircle, Sparkles, XCircle } from 'lucide-react';
 import { WIND_ZH } from '../api';
-import type { MeldItem, RoundSummary, SeatView, WinnerDetail } from '../types';
+import type { RoundSummary, SeatView, WinnerDetail } from '../types';
+import { MeldStrip } from './MeldStrip';
 import { TileSvg } from './TileSvg';
 
 interface WinResultModalProps {
@@ -11,23 +12,6 @@ interface WinResultModalProps {
   scoreQuizEnabled: boolean;
   onNextRound?: () => void;
 }
-
-const MeldStripMini: React.FC<{ melds: MeldItem[] }> = ({ melds }) => {
-  if (!melds.length) return null;
-  return (
-    <div className="flex items-end gap-2">
-      {melds.map((m, idx) => (
-        <div key={idx} className="flex items-end gap-[1px]">
-          {m.tiles.map((pai, tIdx) => {
-            const isHiddenAnkan = m.type === 'ankan' && (tIdx === 0 || tIdx === 3);
-            const isSideways = m.opened && m.called_tile !== null && tIdx === 0 && m.type !== 'ankan';
-            return <TileSvg key={tIdx} pai={isHiddenAnkan ? 'back' : pai} size="sm" rotated={isSideways} />;
-          })}
-        </div>
-      ))}
-    </div>
-  );
-};
 
 // Standard quick-pick score buttons for fast one-click reporting
 const KO_RON_PRESETS = [1000, 1300, 1600, 2000, 2600, 3200, 3900, 5200, 6400, 8000, 12000, 16000, 24000, 32000];
@@ -222,7 +206,12 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                     </div>
                   )}
                 </div>
-                <MeldStripMini melds={myWin.melds} />
+                <MeldStrip
+                  melds={myWin.melds}
+                  ownerSeat={myWin.seat}
+                  tileSize="sm"
+                  playerNames={players.map((p) => p.name)}
+                />
               </div>
             </div>
 
@@ -484,7 +473,12 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                           </div>
                         )}
                       </div>
-                      <MeldStripMini melds={w.melds} />
+                      <MeldStrip
+                        melds={w.melds}
+                        ownerSeat={w.seat}
+                        tileSize="sm"
+                        playerNames={players.map((p) => p.name)}
+                      />
                     </div>
 
                     {/* Tenhou Two-Column Yaku-by-Yaku Ledger */}

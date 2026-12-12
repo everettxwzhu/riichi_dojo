@@ -7,7 +7,6 @@ import type {
   DiscardItem,
   FuritenStatus,
   LegalActionItem,
-  MeldItem,
   RoundSummary,
   SeatView,
   TableState,
@@ -15,6 +14,7 @@ import type {
   TileItem,
   WaitTile,
 } from '../types';
+import { MeldStrip } from './MeldStrip';
 import { TileSvg } from './TileSvg';
 import { WinAnimationOverlay } from './WinAnimationOverlay';
 import { WinResultModal } from './WinResultModal';
@@ -99,30 +99,6 @@ const RiverGrid: React.FC<{
                   highlight={isNewest ? 'last' : 'none'}
                 />
               </div>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
-};
-
-const MeldStrip: React.FC<{ melds: MeldItem[]; tileSize?: 'sm' | 'river' }> = ({ melds, tileSize = 'sm' }) => {
-  if (!melds.length) return null;
-  return (
-    <div className="flex items-end gap-2">
-      {melds.map((m, idx) => (
-        <div key={idx} className="flex items-end gap-[1px]">
-          {m.tiles.map((pai, tIdx) => {
-            const isHiddenAnkan = m.type === 'ankan' && (tIdx === 0 || tIdx === 3);
-            const isSideways = m.opened && m.called_tile !== null && tIdx === 0 && m.type !== 'ankan';
-            return (
-              <TileSvg
-                key={tIdx}
-                pai={isHiddenAnkan ? 'back' : pai}
-                size={tileSize}
-                rotated={isSideways}
-              />
             );
           })}
         </div>
@@ -266,6 +242,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   const pRight = players[(perspectiveSeat + 1) % 4];
   const pTop = players[(perspectiveSeat + 2) % 4];
   const pLeft = players[(perspectiveSeat + 3) % 4];
+  const playerNames = useMemo(() => players.map((p) => p.name), [players]);
   const myScore = pBottom?.score ?? 25000;
 
   // Fix #2: Strictly match discardable tiles by exact tile_id (`tid`), NEVER by `pai` string!
@@ -430,7 +407,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
 
         {/* === TOP OPPONENT (对家) === */}
         {pTop && (
-          <div className="absolute top-[6px] left-1/2 -translate-x-1/2 z-10 flex items-center gap-3">
+          <div className="absolute top-[6px] left-1/2 -translate-x-1/2 z-10 flex items-end gap-3">
             <div className="flex items-center gap-[2px]">
               {pTop.drawn_tile && (
                 <div className="mr-2">
@@ -447,7 +424,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                     <TopStandingTile key={i} />
                   ))}
             </div>
-            {pTop.melds.length > 0 && <MeldStrip melds={pTop.melds} tileSize="sm" />}
+            {pTop.melds.length > 0 && (
+              <MeldStrip melds={pTop.melds} ownerSeat={pTop.seat} tileSize="xs" playerNames={playerNames} />
+            )}
           </div>
         )}
         {/* Top opponent quiet Tenhou nameplate (top-right of top hand) */}
@@ -500,9 +479,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               )}
             </div>
             {pLeft.melds.length > 0 && (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col items-start gap-2">
                 {pLeft.melds.map((m, i) => (
-                  <MeldStrip key={i} melds={[m]} tileSize="sm" />
+                  <MeldStrip key={i} melds={[m]} ownerSeat={pLeft.seat} tileSize="xs" playerNames={playerNames} />
                 ))}
               </div>
             )}
@@ -544,9 +523,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               )}
             </div>
             {pRight.melds.length > 0 && (
-              <div className="flex flex-col items-end gap-1.5">
+              <div className="flex flex-col items-end gap-2">
                 {pRight.melds.map((m, i) => (
-                  <MeldStrip key={i} melds={[m]} tileSize="sm" />
+                  <MeldStrip key={i} melds={[m]} ownerSeat={pRight.seat} tileSize="xs" playerNames={playerNames} />
                 ))}
               </div>
             )}
@@ -1074,7 +1053,12 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
 
           {pBottom && pBottom.melds.length > 0 && (
             <div className="mb-1 shrink-0">
-              <MeldStrip melds={pBottom.melds} tileSize="river" />
+              <MeldStrip
+                melds={pBottom.melds}
+                ownerSeat={pBottom.seat}
+                tileSize={pBottom.melds.length >= 3 ? 'sm' : 'river'}
+                playerNames={playerNames}
+              />
             </div>
           )}
         </div>
