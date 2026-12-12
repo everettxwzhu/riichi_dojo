@@ -16,6 +16,7 @@ import type {
   WaitTile,
 } from '../types';
 import { TileSvg } from './TileSvg';
+import { WinAnimationOverlay } from './WinAnimationOverlay';
 import { WinResultModal } from './WinResultModal';
 
 interface MahjongTableProps {
@@ -196,6 +197,37 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
     kind: string;
   } | null>(null);
   const lastSplashKeyRef = useRef<number>(-1);
+  const [settledWinAnimKey, setSettledWinAnimKey] = useState<string | null>(null);
+
+  const winAnimKey =
+    status === 'round_end' && roundSummary && roundSummary.kind === 'hora' && roundSummary.winners.length > 0
+      ? `${roundSummary.kyoku_label}-${roundSummary.honba}-${roundSummary.wall_hash}-${roundSummary.deltas.join(',')}`
+      : null;
+
+  const isPlayingWinAnim = Boolean(winAnimKey && settledWinAnimKey !== winAnimKey);
+
+  const winAnimDurationMs = useMemo(() => {
+    if (!roundSummary || roundSummary.kind !== 'hora' || roundSummary.winners.length === 0) return 1800;
+    const isMyWin = roundSummary.winners.some((w) => w.seat === perspectiveSeat);
+    const spoilerSafe = !(scoreQuizEnabled && isMyWin);
+    const hasYakuman = spoilerSafe && roundSummary.winners.some((w) => w.yakuman || w.han >= 13);
+    const isMultiRon = roundSummary.winners.length >= 2;
+    if (hasYakuman) return 2200;
+    if (isMultiRon) return 2050;
+    return 1800;
+  }, [roundSummary, perspectiveSeat, scoreQuizEnabled]);
+
+  useEffect(() => {
+    if (!winAnimKey) {
+      setSettledWinAnimKey(null);
+      return;
+    }
+    if (settledWinAnimKey === winAnimKey) return;
+    const timer = setTimeout(() => {
+      setSettledWinAnimKey(winAnimKey);
+    }, winAnimDurationMs);
+    return () => clearTimeout(timer);
+  }, [winAnimKey, settledWinAnimKey, winAnimDurationMs]);
 
   const outerRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
@@ -319,6 +351,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           transformOrigin: 'center center',
         }}
       >
+        <div className={`relative w-full h-full ${isPlayingWinAnim ? 'win-impact-shake' : ''}`}>
         {/* === TOP-LEFT CLASSIC TENHOU INFO PLAQUE (Dora + Sticks + Optional Helper) === */}
         <div className="absolute top-[10px] left-[12px] z-20 flex flex-col gap-1.5">
           <div className="bg-[#081c17]/90 border border-[#245c4e]/75 rounded-lg px-2.5 py-2 shadow-lg">
@@ -1045,10 +1078,24 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             </div>
           )}
         </div>
+
+        {/* === RON / TSUMO DRAMATIC TABLE ANIMATION (plays before settlement modal!) === */}
+        {isPlayingWinAnim && roundSummary && winAnimKey && (
+          <WinAnimationOverlay
+            key={winAnimKey}
+            roundSummary={roundSummary}
+            players={players}
+            perspectiveSeat={perspectiveSeat}
+            hideScoreSpoiler={scoreQuizEnabled}
+            durationMs={winAnimDurationMs}
+            onSkip={() => setSettledWinAnimKey(winAnimKey)}
+          />
+        )}
+        </div>
       </div>
 
       {/* === ROUND RESULT OVERLAY (和牌报番报点 / 结算 / 流局) === */}
-      {status === 'round_end' && roundSummary && (
+      {status === 'round_end' && roundSummary && !isPlayingWinAnim && (
         <WinResultModal
           key={`${roundSummary.kyoku_label}-${roundSummary.deltas.join(',')}`}
           roundSummary={roundSummary}

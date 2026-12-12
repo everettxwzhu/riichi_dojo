@@ -136,8 +136,8 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
   };
 
   return (
-    <div className="absolute inset-0 z-40 bg-black/68 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div className="w-full max-w-[700px] max-h-[92%] overflow-y-auto bg-[#0e1b17] border border-emerald-600/60 rounded-2xl shadow-2xl p-5 text-stone-100">
+    <div className="absolute inset-0 z-40 bg-black/68 backdrop-blur-[2px] flex items-center justify-center p-4 win-modal-backdrop">
+      <div className="w-full max-w-[700px] max-h-[92%] overflow-y-auto bg-[#0e1b17] border border-emerald-600/60 rounded-2xl shadow-2xl p-5 text-stone-100 win-modal-card">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
           <div className="flex items-center gap-2">

@@ -63,6 +63,233 @@
   animation: callSplashPop 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* === Ron / Tsumo Dramatic Win Celebration Animations === */
+@keyframes tableImpactShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  18% { transform: translate3d(-4px, 2px, 0); }
+  36% { transform: translate3d(4px, -2px, 0); }
+  54% { transform: translate3d(-2px, 2px, 0); }
+  72% { transform: translate3d(2px, -1px, 0); }
+}
+
+.win-impact-shake {
+  animation: tableImpactShake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes winBackdropIn {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.win-backdrop-in {
+  animation: winBackdropIn 220ms ease-out forwards;
+}
+
+@keyframes winRibbonSlash {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.22) scaleY(1.25) skewX(-10deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scaleX(1.04) scaleY(0.97) skewX(-3deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1) scaleY(1) skewX(0deg);
+  }
+}
+
+.win-ribbon-slash {
+  animation: winRibbonSlash 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes winTitleSlam {
+  0% {
+    opacity: 0;
+    transform: scale(2.25) translateY(-6px);
+    filter: blur(5px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(0.95) translateY(0);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0px);
+  }
+}
+
+.win-title-slam {
+  animation: winTitleSlam 380ms cubic-bezier(0.16, 1, 0.3, 1) 60ms both;
+}
+
+@keyframes winTilePop {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.72) rotate(-6deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.06) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+.win-tile-pop {
+  animation: winTilePop 420ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+}
+
+@keyframes winBeamDraw {
+  0% {
+    stroke-dasharray: 1100;
+    stroke-dashoffset: 1100;
+    opacity: 0.25;
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dasharray: 1100;
+    stroke-dashoffset: 0;
+    opacity: 0.92;
+  }
+}
+
+.win-beam-draw {
+  stroke-dasharray: 1100;
+  stroke-dashoffset: 1100;
+  animation: winBeamDraw 360ms cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
+}
+
+@keyframes winRippleOut {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.32);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.45);
+  }
+}
+
+.win-ripple-out {
+  opacity: 0;
+  animation: winRippleOut 920ms cubic-bezier(0.16, 0.85, 0.3, 1) forwards;
+}
+
+@keyframes winTagPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.win-tag-pop {
+  opacity: 0;
+  animation: winTagPop 300ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes winTierPop {
+  0% {
+    opacity: 0;
+    transform: scale(1.65) translateY(-6px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(0.96) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.win-tier-pop {
+  opacity: 0;
+  animation: winTierPop 360ms cubic-bezier(0.16, 1, 0.3, 1) 360ms forwards;
+}
+
+@keyframes winHaloPulse {
+  0% {
+    opacity: 0.25;
+    transform: scale(0.75);
+  }
+  45% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+}
+
+.win-halo-pulse {
+  animation: winHaloPulse 1400ms ease-out forwards;
+}
+
+@keyframes winSparkFloat {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.4);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-34px) scale(0.3);
+  }
+}
+
+.win-spark-float {
+  opacity: 0;
+  animation: winSparkFloat 1250ms ease-out forwards;
+}
+
+@keyframes modalSmoothIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes modalCardPop {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.win-modal-backdrop {
+  animation: modalSmoothIn 200ms ease-out both;
+}
+
+.win-modal-card {
+  animation: modalCardPop 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 /* Slim dark scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
