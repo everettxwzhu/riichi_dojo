@@ -99,6 +99,19 @@ ACTION_TYPE_ZH = {
 }
 
 
+def _action_response_priority(atype: ActionType) -> int:
+    """Priority among simultaneous responses to another player's discard/kan.
+    RON (3) > PON / DAIMINKAN (2) > CHI (1) > PASS (0).
+    """
+    if atype == ActionType.RON:
+        return 3
+    if atype in (ActionType.PON, ActionType.DAIMINKAN):
+        return 2
+    if atype == ActionType.CHI:
+        return 1
+    return 0
+
+
 def mask_event_for_player(ev: dict[str, Any], player_id: int) -> dict[str, Any]:
     """Produce the exact MJAI event visible to `player_id` (hiding opponent private tiles)."""
     t = ev.get("type")
@@ -301,6 +314,9 @@ class GameSession:
         # Seat engines & MJAI cursors
         self.seat_engines: list[Optional[BaseSeatEngine]] = [None, None, None, None]
         self.seat_cursors: list[int] = [0, 0, 0, 0]
+        # Per-step cache of pre-evaluated AI actions & higher-priority override (Ron > Pon/Kan > Chi)
+        self._precomputed_ai_actions: dict[int, Any] = {}
+        self._pending_ai_override: Optional[dict[int, Any]] = None
         for seat in range(4):
             if seat != config.human_seat:
                 eid = config.seat_engines[seat]
@@ -551,7 +567,7 @@ class GameSession:
             all_meld_mjai = [[m.tiles for m in p.melds] for p in players]
             visible = count_visible_t34(my_hand_mjai, all_disc_mjai, all_meld_mjai, dora_inds)
 
-            if human_obs is not None:
+            if human_obs is not None and self._pending_ai_override is None:
                 raw_legal = human_obs.legal_actions()
                 legal_items = [_legal_action_to_item(i, a) for i, a in enumerate(raw_legal)]
                 discard_tids = [a.tile for a in raw_legal if a.action_type == ActionType.DISCARD and a.tile is not None]
@@ -705,8 +721,11 @@ class GameSession:
                 pass
 
     async def attach_ws(self, send_fn: Callable[[dict[str, Any]], Coroutine[Any, Any, None]]) -> None:
-        self._ws_send = send_fn
-        await self._broadcast()
+        async with self._lock:
+            self._ws_send = send_fn
+            if self._pending_ai_override is None:
+                self._pending_ai_override = await self._check_higher_priority_ai_override()
+            await self._broadcast()
         self._ensure_driver_running()
 
     def _ensure_driver_running(self) -> None:
@@ -727,6 +746,70 @@ class GameSession:
             # Fallback to builtin balanced for this turn if external engine errors
             fb = create_seat_engine("balanced", player_id=seat, game_mode=self._ai_game_mode)
             return await fb.feed_events(new_evs, need_action=need_action, obs=obs)
+
+    async def _get_ai_action_for_step(self, pid: int, obs: Any) -> Any:
+        """Query an AI seat at most once per step_id so its MJAI cursor is never fed duplicates."""
+        if pid in self._precomputed_ai_actions:
+            return self._precomputed_ai_actions[pid]
+        dec = await self._feed_seat_engine(pid, need_action=True, obs=obs)
+        act = _match_mjai_to_legal(obs, dec.action_mjai if dec else {"type": "none"})
+        self._precomputed_ai_actions[pid] = act
+        return act
+
+    async def _check_higher_priority_ai_override(self) -> Optional[dict[int, Any]]:
+        """Skip prompting human for lower-priority calls (Chi/Pon/Daiminkan) when another AI
+        has a strictly higher-priority action (Ron > Pon/Daiminkan > Chi) AND chooses to take it.
+        Never suppresses when human can Ron, Tsumo, Discard, or take a self-turn action.
+        """
+        if self.status != "playing" or self.env.done():
+            return None
+        human_seat = self.config.human_seat
+        if human_seat < 0 or human_seat not in self.obs_dict or len(self.obs_dict) <= 1:
+            return None
+
+        human_legal = self.obs_dict[human_seat].legal_actions()
+        if not human_legal:
+            return None
+
+        pass_act = next((a for a in human_legal if a.action_type == ActionType.PASS), None)
+        if pass_act is None:
+            return None
+        non_pass_types = {a.action_type for a in human_legal if a.action_type != ActionType.PASS}
+        if not non_pass_types or not non_pass_types.issubset({ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN}):
+            return None
+
+        human_max_prio = max(_action_response_priority(t) for t in non_pass_types)
+
+        higher_ai_seats: list[tuple[int, int]] = []
+        for pid, obs in self.obs_dict.items():
+            if pid == human_seat:
+                continue
+            ai_legal = obs.legal_actions()
+            if not ai_legal:
+                continue
+            ai_max_prio = max(_action_response_priority(a.action_type) for a in ai_legal)
+            if ai_max_prio > human_max_prio:
+                higher_ai_seats.append((ai_max_prio, pid))
+
+        if not higher_ai_seats:
+            return None
+
+        higher_ai_seats.sort(key=lambda x: -x[0])
+        has_override = False
+        for _, pid in higher_ai_seats:
+            act = await self._get_ai_action_for_step(pid, self.obs_dict[pid])
+            if act is not None and _action_response_priority(act.action_type) > human_max_prio:
+                has_override = True
+
+        if not has_override:
+            return None
+
+        chosen_actions: dict[int, Any] = {human_seat: pass_act}
+        for pid, obs in self.obs_dict.items():
+            if pid == human_seat:
+                continue
+            chosen_actions[pid] = await self._get_ai_action_for_step(pid, obs)
+        return chosen_actions
 
     async def _compute_coach_advice(self, force: bool = False) -> Optional[CoachAdvice]:
         human_seat = self.config.human_seat
@@ -849,7 +932,12 @@ class GameSession:
                 self.coach_cursor = 0
                 self.current_coach_advice = None
 
-            if self.coach_mode == "live" and self.status == "playing" and self.config.human_seat in self.obs_dict:
+            if (
+                self.coach_mode == "live"
+                and self.status == "playing"
+                and self.config.human_seat in self.obs_dict
+                and self._pending_ai_override is None
+            ):
                 await self._compute_coach_advice(force=True)
             await self._broadcast()
             return self._build_table_state()
@@ -1197,6 +1285,8 @@ class GameSession:
     async def _step_env(self, actions: dict[int, Any]) -> None:
         prev_len = len(self._mjai_log)
         pre_riichi_declared = [bool(x) for x in self.env.riichi_declared]
+        self._precomputed_ai_actions.clear()
+        self._pending_ai_override = None
 
         self.obs_dict = self.env.step(actions)
         self._sync_mjai_log()
@@ -1221,6 +1311,8 @@ class GameSession:
             self._sync_rivers_from_log()
             if self.env.done():
                 self._finalize_game()
+            else:
+                self._pending_ai_override = await self._check_higher_priority_ai_override()
             self._save_checkpoint()
             await self._broadcast()
 
@@ -1261,7 +1353,7 @@ class GameSession:
 
     async def submit_human_action(self, action_index: int) -> TableState:
         async with self._lock:
-            if self.status != "playing":
+            if self.status != "playing" or self._pending_ai_override is not None:
                 return self._build_table_state()
             human_seat = self.config.human_seat
             if human_seat not in self.obs_dict:
@@ -1273,12 +1365,11 @@ class GameSession:
                 return self._build_table_state()
 
             chosen_actions: dict[int, Any] = {human_seat: legal[action_index]}
-            # Also collect simultaneous AI actions (e.g. multiple players reacting to a discard)
+            # Also collect simultaneous AI actions (reusing any pre-evaluated decisions for this step)
             for pid, obs in self.obs_dict.items():
                 if pid == human_seat:
                     continue
-                dec = await self._feed_seat_engine(pid, need_action=True, obs=obs)
-                chosen_actions[pid] = _match_mjai_to_legal(obs, dec.action_mjai if dec else {"type": "none"})
+                chosen_actions[pid] = await self._get_ai_action_for_step(pid, obs)
 
             await self._step_env(chosen_actions)
         self._ensure_driver_running()
@@ -1300,6 +1391,19 @@ class GameSession:
 
                 human_seat = self.config.human_seat
                 if human_seat >= 0 and human_seat in self.obs_dict:
+                    # Skip prompting human for Chi/Pon/Daiminkan when an AI chooses a higher-priority Ron/Pon/Kan
+                    override = self._pending_ai_override
+                    if override is None:
+                        override = await self._check_higher_priority_ai_override()
+                        self._pending_ai_override = override
+                    if override is not None:
+                        if base_beat > 0:
+                            rem = min(max(base_beat * 0.65, 0.35), 0.55) - (time.monotonic() - self._last_broadcast_ts)
+                            if rem > 0:
+                                await asyncio.sleep(rem)
+                        await self._step_env(override)
+                        continue
+
                     # Check automatic post-Riichi tsumogiri & Tenhou convenience toggles
                     auto_res = self._check_human_auto_action(self.obs_dict[human_seat])
                     if auto_res is not None:
@@ -1313,8 +1417,7 @@ class GameSession:
                         for pid, obs in self.obs_dict.items():
                             if pid == human_seat:
                                 continue
-                            dec = await self._feed_seat_engine(pid, need_action=True, obs=obs)
-                            chosen_actions[pid] = _match_mjai_to_legal(obs, dec.action_mjai if dec else {"type": "none"})
+                            chosen_actions[pid] = await self._get_ai_action_for_step(pid, obs)
                         await self._step_env(chosen_actions)
                     else:
                         # Human's turn to think! Compute live coach advice if enabled.
@@ -1327,8 +1430,7 @@ class GameSession:
                     chosen_actions = {}
                     is_pure_pass_round = True
                     for pid, obs in self.obs_dict.items():
-                        dec = await self._feed_seat_engine(pid, need_action=True, obs=obs)
-                        act = _match_mjai_to_legal(obs, dec.action_mjai if dec else {"type": "none"})
+                        act = await self._get_ai_action_for_step(pid, obs)
                         chosen_actions[pid] = act
                         if act is not None and act.action_type != ActionType.PASS:
                             is_pure_pass_round = False
