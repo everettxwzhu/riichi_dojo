@@ -186,6 +186,13 @@ export interface RoundSummary {
   shugi_summary?: ShugiSummary | null;
 }
 
+export interface ScoreTimelinePoint {
+  label: string;
+  full_label?: string;
+  scores: number[];
+  event?: string;
+}
+
 export interface GameSummary {
   game_id: string;
   replay_id: string;
@@ -193,6 +200,7 @@ export interface GameSummary {
   ranks: number[];
   names: string[];
   seat_engines: string[];
+  score_timeline?: ScoreTimelinePoint[];
 }
 
 export interface TenhouToggles {
@@ -1085,6 +1093,7 @@ export interface LeagueTableResult {
   scores: number[];
   ranks: number[];
   pts: number[];
+  score_timeline?: ScoreTimelinePoint[];
   steps?: number;
 }
 
@@ -1164,6 +1173,8 @@ export interface TableLeagueInfo {
   rule_preset: LeagueRuleId;
   rule_name: string;
   rule_short: string;
+  start_score?: number;
+  return_score?: number;
   round_number: number;
   round_phase: 'regular' | 'finals';
   round_status: 'pending' | 'playing' | 'settling' | 'done';

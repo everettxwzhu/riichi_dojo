@@ -23,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { HanchanScoreChart } from './HanchanScoreChart';
 import type {
   LeagueOverviewResponse,
   LeagueRecord,
@@ -150,6 +151,7 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
   const [busy, setBusy] = useState(false);
   const [showCreator, setShowCreator] = useState(false);
   const [expandedRound, setExpandedRound] = useState<number | null>(null);
+  const [expandedRoundChartTable, setExpandedRoundChartTable] = useState<Record<number, number>>({});
   const [expandedHistId, setExpandedHistId] = useState<string | null>(null);
   const [standingsTab, setStandingsTab] = useState<'overview' | 'pro_stats'>('overview');
   const [sortBy, setSortBy] = useState<string>('rank');
@@ -1533,23 +1535,50 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                             </div>
                           </div>
 
-                          {isOpen && (
-                            <div className="px-4 pb-3 pt-2 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                              {[
-                                { label: '第 1 桌（主桌）', res: r.human_table.result },
-                                ...r.npc_tables.map((nt) => ({
-                                  label: `第 ${nt.table_index} 桌（真实模型 NPC 桌）`,
-                                  res: nt.result,
-                                })),
-                              ].map(
-                                (tb, ti) =>
-                                  tb.res && (
+                          {isOpen && (() => {
+                            const tablesList = [
+                              { tableNo: 1, label: '第 1 桌（主桌）', res: r.human_table.result },
+                              ...r.npc_tables.map((nt) => ({
+                                tableNo: nt.table_index,
+                                label: `第 ${nt.table_index} 桌（真实模型 NPC 桌）`,
+                                res: nt.result,
+                              })),
+                            ].filter((t) => Boolean(t.res));
+                            const selectedIdx = Math.min(
+                              expandedRoundChartTable[r.round_number] ?? 0,
+                              Math.max(0, tablesList.length - 1),
+                            );
+                            const selectedTb = tablesList[selectedIdx];
+                            const selectedRes = selectedTb?.res;
+                            return (
+                              <div className="px-4 pb-3.5 pt-2.5 border-t border-white/10 space-y-3 text-xs">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  {tablesList.map((tb, ti) => (
                                     <div
                                       key={ti}
-                                      className="rounded-lg bg-black/35 border border-white/10 p-2.5 space-y-1"
+                                      onClick={() =>
+                                        setExpandedRoundChartTable((prev) => ({
+                                          ...prev,
+                                          [r.round_number]: ti,
+                                        }))
+                                      }
+                                      className={`rounded-lg border p-2.5 space-y-1 cursor-pointer transition-colors ${
+                                        ti === selectedIdx
+                                          ? 'bg-emerald-950/45 border-amber-400/50'
+                                          : 'bg-black/35 border-white/10 hover:border-white/25'
+                                      }`}
                                     >
-                                      <div className="text-[11px] font-bold text-stone-300 mb-1">
-                                        {tb.label}
+                                      <div className="flex items-center justify-between text-[11px] font-bold text-stone-300 mb-1">
+                                        <span>{tb.label}</span>
+                                        {tb.res?.score_timeline && tb.res.score_timeline.length >= 2 && (
+                                          <span
+                                            className={`text-[10px] font-normal ${
+                                              ti === selectedIdx ? 'text-amber-300' : 'text-stone-500'
+                                            }`}
+                                          >
+                                            {ti === selectedIdx ? '● 曲线展示中' : '点击查看曲线'}
+                                          </span>
+                                        )}
                                       </div>
                                       {[0, 1, 2, 3]
                                         .sort((a, b) => tb.res!.ranks[a] - tb.res!.ranks[b])
@@ -1578,10 +1607,25 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                                           </div>
                                         ))}
                                     </div>
-                                  ),
-                              )}
-                            </div>
-                          )}
+                                  ))}
+                                </div>
+
+                                {selectedRes?.score_timeline && selectedRes.score_timeline.length >= 2 && (
+                                  <HanchanScoreChart
+                                    timeline={selectedRes.score_timeline}
+                                    names={selectedRes.names}
+                                    ranks={selectedRes.ranks}
+                                    pts={selectedRes.pts}
+                                    highlightSeat={Math.max(0, selectedRes.player_ids.indexOf('human'))}
+                                    startScore={active.rule_spec.start_score}
+                                    returnScore={active.rule_spec.return_score}
+                                    title={`第 ${r.round_number} 轮 · ${selectedTb.label} 点数推移曲线`}
+                                    compact
+                                  />
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}

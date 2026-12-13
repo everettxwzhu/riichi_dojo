@@ -152,6 +152,7 @@ class GameSummary(BaseModel):
     ranks: list[int]
     names: list[str]
     seat_engines: list[str]
+    score_timeline: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class TableState(BaseModel):

@@ -31,6 +31,7 @@ import type {
   TileItem,
   WaitTile,
 } from '../types';
+import { HanchanScoreChart } from './HanchanScoreChart';
 import { MeldStrip } from './MeldStrip';
 import { TileSvg } from './TileSvg';
 import { WinAnimationOverlay } from './WinAnimationOverlay';
@@ -1752,6 +1753,26 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                     })()}
                   </div>
                 </div>
+
+                {/* M-League Style Per-Kyoku Score Progression Curve */}
+                {(() => {
+                  const res = liveLeagueInfo.human_table_result;
+                  const tl = res?.score_timeline || gameSummary.score_timeline;
+                  if (!tl || tl.length < 2) return null;
+                  const hIdx = res ? res.player_ids.indexOf('human') : perspectiveSeat;
+                  return (
+                    <HanchanScoreChart
+                      timeline={tl}
+                      names={res ? res.names : gameSummary.names}
+                      ranks={res ? res.ranks : gameSummary.ranks}
+                      pts={res ? res.pts : undefined}
+                      highlightSeat={hIdx >= 0 ? hIdx : 0}
+                      startScore={liveLeagueInfo.start_score ?? 25000}
+                      returnScore={liveLeagueInfo.return_score ?? 30000}
+                      title={`第 ${liveLeagueInfo.round_number} 轮 · 本桌半庄点数推移曲线`}
+                    />
+                  );
+                })()}
 
                 {/* Same-Round Real-Model NPC Tables Status */}
                 {liveLeagueInfo.npc_tables.length > 0 && (

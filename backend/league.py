@@ -351,6 +351,69 @@ def _pct1(num: float, den: float) -> float:
     return round((num / den) * 100.0, 1) if den > 0 else 0.0
 
 
+def extract_score_timeline(
+    mjai_log: Optional[list[dict[str, Any]]],
+    final_scores: list[int],
+    start_score: int = 25000,
+) -> list[dict[str, Any]]:
+    """Extract M-League-style per-kyoku 4-player score progression timeline from MJAI event log."""
+    wind_zh = {"E": "东", "S": "南", "W": "西", "N": "北"}
+    knum_zh = {1: "一", 2: "二", 3: "三", 4: "四"}
+
+    if not mjai_log:
+        return [
+            {"label": "开局", "full_label": "开局配点", "scores": [start_score] * 4, "event": "start"},
+            {"label": "终局", "full_label": "终局结算", "scores": [int(x) for x in final_scores], "event": "end"},
+        ]
+
+    timeline: list[dict[str, Any]] = []
+    cur_short = ""
+    cur_full = ""
+    cur_event = "ryukyoku"
+
+    for ev in mjai_log:
+        t = ev.get("type")
+        if t == "start_kyoku":
+            sc = [int(x) for x in (ev.get("scores") or [start_score] * 4)]
+            if not timeline:
+                timeline.append({
+                    "label": "开局",
+                    "full_label": "开局配点",
+                    "scores": sc,
+                    "event": "start",
+                })
+            else:
+                timeline.append({
+                    "label": cur_short or f"第{len(timeline)}局",
+                    "full_label": cur_full or cur_short,
+                    "scores": sc,
+                    "event": cur_event,
+                })
+            bk = wind_zh.get(str(ev.get("bakaze", "E")), "东")
+            kn = int(ev.get("kyoku", 1))
+            hb = int(ev.get("honba", 0))
+            cur_short = f"{bk}{kn}" + (f"·{hb}本" if hb > 0 else "")
+            cur_full = f"{bk}{knum_zh.get(kn, str(kn))}局" + (f" {hb}本场" if hb > 0 else "")
+            cur_event = "ryukyoku"
+        elif t == "hora":
+            cur_event = "hora"
+
+    if not timeline:
+        timeline.append({
+            "label": "开局",
+            "full_label": "开局配点",
+            "scores": [start_score] * 4,
+            "event": "start",
+        })
+    timeline.append({
+        "label": cur_short or "终局",
+        "full_label": f"{cur_full}（终局）" if cur_full else "终局结算",
+        "scores": [int(x) for x in final_scores],
+        "event": cur_event,
+    })
+    return timeline
+
+
 def list_league_model_options() -> list[dict[str, Any]]:
     """List ALL available real model + persona combinations selectable for League NPCs (no heuristic bots)."""
     options: list[dict[str, Any]] = []
@@ -589,6 +652,8 @@ async def simulate_real_model_npc_table(
         ranks = [int(r) for r in env.ranks()]
         pts = compute_league_table_pts(scores, ranks, rule_preset)
         seat_stats = extract_table_match_stats(full_log)
+        spec_start = int((LEAGUE_RULESETS.get(rule_preset) or LEAGUE_RULESETS["mleague"])["start_score"])
+        score_timeline = extract_score_timeline(full_log, scores, start_score=spec_start)
         return {
             "player_ids": list(table_player_ids),
             "names": [roster_by_id[pid]["name"] for pid in table_player_ids],
@@ -597,6 +662,7 @@ async def simulate_real_model_npc_table(
             "ranks": ranks,
             "pts": pts,
             "seat_stats": seat_stats,
+            "score_timeline": score_timeline,
             "steps": steps,
         }
     finally:
@@ -955,6 +1021,8 @@ class LeagueStore:
         rule_preset = league["config"]["rule_preset"]
         pts = compute_league_table_pts(scores, ranks, rule_preset)
         seat_stats = extract_table_match_stats(mjai_log)
+        spec_start = int((LEAGUE_RULESETS.get(rule_preset) or LEAGUE_RULESETS["mleague"])["start_score"])
+        score_timeline = extract_score_timeline(mjai_log, scores, start_score=spec_start)
         res = {
             "player_ids": list(table_player_ids),
             "names": [roster_by_id[pid]["name"] for pid in table_player_ids],
@@ -963,6 +1031,7 @@ class LeagueStore:
             "ranks": list(ranks),
             "pts": pts,
             "seat_stats": seat_stats,
+            "score_timeline": score_timeline,
         }
         rnd["human_table"]["result"] = res
         rnd["human_table"]["status"] = "done"
@@ -1331,6 +1400,8 @@ class LeagueStore:
             "rule_preset": league["config"]["rule_preset"],
             "rule_name": league["rule_spec"]["name"],
             "rule_short": league["rule_spec"]["short"],
+            "start_score": int(league["rule_spec"]["start_score"]),
+            "return_score": int(league["rule_spec"]["return_score"]),
             "round_number": round_number,
             "round_phase": rnd["phase"],
             "round_status": rnd["status"],

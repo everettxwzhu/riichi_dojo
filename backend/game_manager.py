@@ -15,7 +15,7 @@ from riichi_engine import ActionType, MeldType, RuleConfig
 from backend.engines.base import BaseSeatEngine, EngineDecision
 from backend.engines.registry import create_seat_engine, get_engine_display_name, list_engines
 from backend.k_session import KRulesConfig, compute_round_shugi, k_session_store
-from backend.league import build_rust_rule_for_preset, league_store
+from backend.league import build_rust_rule_for_preset, extract_score_timeline, league_store
 from backend.llm_protocol import build_rdmp_packet
 from backend.yaku_arcade import (
     build_arcade_scenario_env,
@@ -1540,6 +1540,7 @@ class GameSession:
                 replay_id=replay_id,
                 mjai_log=self._mjai_log,
             )
+        start_sc = int(_build_rule_config(self.config.rule_preset, self.config.mode).start_score)
         self.game_summary = GameSummary(
             game_id=self.game_id,
             replay_id=replay_id,
@@ -1547,6 +1548,7 @@ class GameSession:
             ranks=final_ranks,
             names=list(self.player_names),
             seat_engines=list(self.config.seat_engines),
+            score_timeline=extract_score_timeline(self._mjai_log, final_scores, start_score=start_sc),
         )
 
     async def continue_next_round(self) -> TableState:
