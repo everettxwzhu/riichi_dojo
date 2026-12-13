@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Brain, CheckCircle2, Cpu, Eye, History, Play, RotateCw, Shield, Sparkles, Swords, Trash2 } from 'lucide-react';
+import { Brain, CheckCircle2, Coins, Cpu, Eye, History, Play, RotateCw, Shield, Sparkles, Swords, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import {
   CODENAME_STYLE_OPTIONS,
@@ -23,6 +23,7 @@ interface LobbyPageProps {
   onOpenReview: (replayId?: string) => void;
   onOpenModels: () => void;
   onOpenArcade: () => void;
+  onOpenParlor: () => void;
 }
 
 type PlayMode = 'pure' | 'coach' | 'spectate';
@@ -34,6 +35,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   onOpenReview,
   onOpenModels,
   onOpenArcade,
+  onOpenParlor,
 }) => {
   const available = engines.filter((e) => e.available);
   const availSet = new Set(available.map((e) => e.id));
@@ -192,6 +194,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             >
               <Sparkles className="w-4 h-4 text-amber-300" />
               役满体验馆
+            </button>
+            <button
+              type="button"
+              onClick={onOpenParlor}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#181409] hover:bg-[#231d0c] border border-amber-500/45 text-amber-100 font-bold cursor-pointer shadow"
+            >
+              <Coins className="w-4 h-4 text-amber-400" />
+              模拟打K
             </button>
             <button
               type="button"

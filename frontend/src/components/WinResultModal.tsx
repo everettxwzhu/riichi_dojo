@@ -704,6 +704,58 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
               </div>
             </div>
 
+            {/* Virtual Parlor Shugi (祝仪) Instant Settlement Strip */}
+            {roundSummary.shugi_summary && roundSummary.shugi_summary.details.length > 0 && (
+              <div className="rounded-xl bg-gradient-to-r from-amber-950/65 via-[#181508]/90 to-emerald-950/50 border border-amber-400/50 px-3.5 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-black text-amber-200 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                    本局祝仪结算（每枚 ¥{roundSummary.shugi_summary.shugi_value} · 纯虚拟）
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {roundSummary.shugi_summary.details.map((d, i) => (
+                      <span
+                        key={i}
+                        className="text-[11px] px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/45 text-amber-100 font-semibold"
+                      >
+                        {d.name}：{d.tags.join(' + ')}
+                        {d.is_tsumo ? '（自摸三家各给）' : '（放铳单付）'}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-xs font-mono">
+                  {players.map((p, idx) => {
+                    const chips = roundSummary.shugi_summary?.chip_deltas[idx] ?? 0;
+                    const yen = roundSummary.shugi_summary?.money_deltas[idx] ?? 0;
+                    return (
+                      <div
+                        key={idx}
+                        className={`rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-1 ${
+                          chips > 0
+                            ? 'bg-amber-500/20 border-amber-400/50'
+                            : chips < 0
+                              ? 'bg-red-950/35 border-red-500/30'
+                              : 'bg-black/30 border-white/10 opacity-60'
+                        }`}
+                      >
+                        <span className="text-[11px] text-stone-200 truncate font-sans">{p.name}</span>
+                        <span
+                          className={`font-bold shrink-0 ${
+                            chips > 0 ? 'text-amber-300' : chips < 0 ? 'text-orange-300' : 'text-stone-500'
+                          }`}
+                        >
+                          {chips === 0
+                            ? '0'
+                            : `${chips > 0 ? '+' : ''}${chips}枚 (${yen > 0 ? '+' : '-'}¥${Math.abs(yen)})`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end pt-1">
               {onNextRound && (
                 <button

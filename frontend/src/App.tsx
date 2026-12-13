@@ -5,6 +5,7 @@ import {
   Bot,
   Brain,
   Calculator,
+  Coins,
   Cpu,
   HelpCircle,
   History,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api, gameWsUrl } from './api';
 import { CoachPanel } from './components/CoachPanel';
+import { KParlorPage } from './components/KParlorPage';
 import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { LlmShareModal } from './components/LlmShareModal';
 import { LobbyPage, type StartMatchOptions } from './components/LobbyPage';
@@ -24,10 +26,10 @@ import { ReviewWorkspace } from './components/ReviewWorkspace';
 import { StatsPanel } from './components/StatsPanel';
 import { TrainingDojo } from './components/TrainingDojo';
 import { YakuArcadePage } from './components/YakuArcadePage';
-import type { CoachAdvice, EngineInfo, GameConfig, RdmpPacket, TableState, TenhouToggles } from './types';
+import type { CoachAdvice, EngineInfo, GameConfig, KRulesConfig, RdmpPacket, TableState, TenhouToggles } from './types';
 
 export default function App() {
-  const [view, setView] = useState<'lobby' | 'arcade' | 'play' | 'training' | 'review' | 'stats'>('lobby');
+  const [view, setView] = useState<'lobby' | 'arcade' | 'parlor' | 'play' | 'training' | 'review' | 'stats'>('lobby');
   const [engines, setEngines] = useState<EngineInfo[]>([]);
   const [gameState, setGameState] = useState<TableState | null>(null);
   const [lastConfig, setLastConfig] = useState<GameConfig | null>(null);
@@ -36,6 +38,7 @@ export default function App() {
     difficulty: 'easy' | 'normal' | 'hard';
     aiDelayMs: number;
   } | null>(null);
+  const [activeKSessionId, setActiveKSessionId] = useState<string | null>(null);
   const [showHelpers, setShowHelpers] = useState(false);
   const [showCoachDrawer, setShowCoachDrawer] = useState(false);
   const [scoreQuizEnabled, setScoreQuizEnabled] = useState(true);
@@ -110,6 +113,7 @@ export default function App() {
       setErrorMsg('');
       setLastConfig(config);
       setLastArcadeReq(null);
+      setActiveKSessionId(null);
       setShowHelpers(helpers);
       setShowCoachDrawer(drawer);
       setView('play');
@@ -131,6 +135,7 @@ export default function App() {
     async (scenarioId: string, difficulty: 'easy' | 'normal' | 'hard', aiDelayMs: number) => {
       setErrorMsg('');
       setLastArcadeReq({ scenarioId, difficulty, aiDelayMs });
+      setActiveKSessionId(null);
       setShowHelpers(true);
       setShowCoachDrawer(false);
       setView('play');
@@ -152,12 +157,72 @@ export default function App() {
     [connectGameWs],
   );
 
+  const handleStartKSession = useCallback(
+    async (rules: KRulesConfig) => {
+      setErrorMsg('');
+      setLastArcadeReq(null);
+      setShowHelpers(false);
+      setShowCoachDrawer(false);
+      setView('play');
+      setGameState(null);
+      try {
+        const res = await api.startKSession(rules);
+        setActiveKSessionId(res.session.session_id);
+        setGameState(res.state);
+        setPeekedAdvice(null);
+        connectGameWs(res.game_id);
+      } catch (e) {
+        setErrorMsg(`开启模拟打K场次失败：${e instanceof Error ? e.message : String(e)}`);
+        setView('parlor');
+      }
+    },
+    [connectGameWs],
+  );
+
+  const handleContinueKSession = useCallback(
+    async (sessionId: string) => {
+      setErrorMsg('');
+      setLastArcadeReq(null);
+      setShowHelpers(false);
+      setShowCoachDrawer(false);
+      setView('play');
+      setGameState(null);
+      try {
+        const res = await api.nextKHanchan(sessionId);
+        setActiveKSessionId(res.session.session_id);
+        setGameState(res.state);
+        setPeekedAdvice(null);
+        connectGameWs(res.game_id);
+      } catch (e) {
+        setErrorMsg(`进入下一半庄失败：${e instanceof Error ? e.message : String(e)}`);
+        setView('parlor');
+      }
+    },
+    [connectGameWs],
+  );
+
+  const handleFinishKSession = useCallback(async () => {
+    const sid = gameState?.k_session_info?.session_id || activeKSessionId;
+    if (sid) {
+      try {
+        await api.finishKSession(sid);
+      } catch {
+        // ignore if already finished
+      }
+    }
+    wsRef.current?.close();
+    wsRef.current = null;
+    setActiveKSessionId(null);
+    setView('parlor');
+  }, [gameState?.k_session_info?.session_id, activeKSessionId]);
+
   const handleResumeMatch = useCallback(async () => {
     setErrorMsg('');
     try {
       const res = await api.resumeLastGame();
       const useCoach = res.state.coach_mode !== 'off';
       setLastArcadeReq(null);
+      setActiveKSessionId(null);
       setShowHelpers(useCoach);
       setShowCoachDrawer(useCoach);
       setGameState(res.state);
@@ -190,10 +255,17 @@ export default function App() {
   };
 
   const handleBackToLobby = () => {
+    const wasParlor = Boolean(gameState?.k_session_info || activeKSessionId);
     const wasArcade = Boolean(gameState?.arcade_info || lastArcadeReq);
     wsRef.current?.close();
     wsRef.current = null;
-    setView(wasArcade ? 'arcade' : 'lobby');
+    if (wasParlor) {
+      setView('parlor');
+    } else if (wasArcade) {
+      setView('arcade');
+    } else {
+      setView('lobby');
+    }
   };
 
   const sendWs = (payload: Record<string, unknown>) => {
@@ -299,6 +371,7 @@ export default function App() {
       setShowHelpers(true);
       setShowCoachDrawer(true);
       setLastArcadeReq(null);
+      setActiveKSessionId(null);
       setGameState(res.state);
       setPeekedAdvice(null);
       setView('play');
@@ -334,9 +407,19 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                {gameState?.arcade_info ? '返回体验馆' : '返回大厅'}
+                {gameState?.k_session_info
+                  ? '返回雀庄'
+                  : gameState?.arcade_info
+                    ? '返回体验馆'
+                    : '返回大厅'}
               </button>
-              {gameState?.arcade_info ? (
+              {gameState?.k_session_info ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[11px] font-bold">
+                  <Coins className="w-3 h-3 text-amber-300" />
+                  模拟打K · 第 {gameState.k_session_info.current_hanchan_index}/
+                  {gameState.k_session_info.total_hanchans} 庄 · {gameState.k_session_info.rules_label}
+                </span>
+              ) : gameState?.arcade_info ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[11px] font-bold">
                   <Sparkles className="w-3 h-3 text-amber-300" />
                   娱乐剧本 ·{' '}
@@ -424,7 +507,7 @@ export default function App() {
                 {llmConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
               </button>
 
-              {!gameState?.arcade_info && (
+              {!gameState?.arcade_info && !gameState?.k_session_info && (
                 <button
                   type="button"
                   disabled={!gameState}
@@ -435,18 +518,20 @@ export default function App() {
                   复盘
                 </button>
               )}
-              <button
-                type="button"
-                onClick={handleRematch}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer ${
-                  gameState?.arcade_info
-                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200 font-semibold'
-                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-300 hover:text-white'
-                }`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                {gameState?.arcade_info ? '再来一把' : '重开'}
-              </button>
+              {!gameState?.k_session_info && (
+                <button
+                  type="button"
+                  onClick={handleRematch}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer ${
+                    gameState?.arcade_info
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200 font-semibold'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-300 hover:text-white'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {gameState?.arcade_info ? '再来一把' : '重开'}
+                </button>
+              )}
             </div>
           </>
         ) : (
@@ -483,6 +568,18 @@ export default function App() {
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   役满娱乐
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('parlor')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'parlor'
+                      ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-stone-950 font-extrabold shadow'
+                      : 'text-amber-200/80 hover:text-amber-100'
+                  }`}
+                >
+                  <Coins className="w-3.5 h-3.5" />
+                  模拟打K
                 </button>
                 <button
                   type="button"
@@ -569,10 +666,18 @@ export default function App() {
           onOpenReview={openReview}
           onOpenModels={() => setShowModels(true)}
           onOpenArcade={() => setView('arcade')}
+          onOpenParlor={() => setView('parlor')}
         />
       )}
 
       {view === 'arcade' && <YakuArcadePage onStartScenario={handleStartArcade} />}
+
+      {view === 'parlor' && (
+        <KParlorPage
+          onStartSession={handleStartKSession}
+          onContinueSession={handleContinueKSession}
+        />
+      )}
 
       {view === 'play' && (
         <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -610,11 +715,17 @@ export default function App() {
                 showHelpers={showHelpers}
                 scoreQuizEnabled={gameState.arcade_info ? arcadeScoreQuiz : scoreQuizEnabled}
                 arcadeInfo={gameState.arcade_info}
+                kSessionInfo={gameState.k_session_info}
                 onAction={handleAction}
                 onNextRound={handleNextRound}
                 onToggle={handleToggle}
                 onNewGame={handleBackToLobby}
                 onRematch={handleRematch}
+                onNextKHanchan={() => {
+                  const sid = gameState.k_session_info?.session_id || activeKSessionId;
+                  if (sid) handleContinueKSession(sid);
+                }}
+                onFinishKSession={handleFinishKSession}
                 onOpenReview={openReview}
               />
             ) : (

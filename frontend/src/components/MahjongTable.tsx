@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Crown, Eye, RotateCcw, Sparkles, Trophy } from 'lucide-react';
+import { AlertTriangle, Coins, Crown, Eye, Play, Receipt, RotateCcw, ShieldAlert, Sparkles, Trophy } from 'lucide-react';
 import { TILE_ZH, WIND_ZH } from '../api';
 import type {
   ArcadeInfo,
@@ -10,6 +10,7 @@ import type {
   LegalActionItem,
   RoundSummary,
   SeatView,
+  TableKSessionInfo,
   TableState,
   TenhouToggles,
   TileItem,
@@ -49,11 +50,14 @@ interface MahjongTableProps {
   scoreQuizEnabled?: boolean;
   caption?: string;
   arcadeInfo?: ArcadeInfo | null;
+  kSessionInfo?: TableKSessionInfo | null;
   onAction?: (actionIndex: number) => void;
   onNextRound?: () => void;
   onToggle?: (key: keyof TenhouToggles, value: boolean) => void;
   onNewGame?: () => void;
   onRematch?: () => void;
+  onNextKHanchan?: () => void;
+  onFinishKSession?: () => void;
   onOpenReview?: (replayId: string) => void;
 }
 
@@ -188,11 +192,14 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   scoreQuizEnabled = true,
   caption,
   arcadeInfo = null,
+  kSessionInfo = null,
   onAction,
   onNextRound,
   onToggle,
   onNewGame,
   onRematch,
+  onNextKHanchan,
+  onFinishKSession,
   onOpenReview,
 }) => {
   const [showDiff, setShowDiff] = useState(false);
@@ -545,6 +552,76 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                     <p className="text-[11px] text-stone-200/90 leading-snug">{arcadeInfo.goal_hint}</p>
                   </>
                 )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* === K-RATE PARLOR FLOATING LEDGER CARD (top-right during virtual K session) === */}
+        {kSessionInfo && !arcadeInfo && status === 'playing' && (
+          <div className="absolute top-[50px] right-[14px] z-20 flex flex-col items-end">
+            {arcadeHintCollapsed ? (
+              <button
+                type="button"
+                onClick={() => setArcadeHintCollapsed(false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#161206]/90 hover:bg-[#221b08]/95 border border-amber-400/50 text-[11px] font-bold text-amber-200 shadow-lg cursor-pointer"
+              >
+                <Coins className="w-3 h-3 text-amber-300" />
+                模拟打K · 第{kSessionInfo.current_hanchan_index}/{kSessionInfo.total_hanchans}庄
+              </button>
+            ) : (
+              <div className="w-[214px] rounded-xl bg-[#121610]/92 border border-amber-400/50 shadow-2xl px-3 py-2.5 text-left space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-black text-amber-200 truncate">
+                    <Coins className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">
+                      第 {kSessionInfo.current_hanchan_index}/{kSessionInfo.total_hanchans} 庄 · 模拟打K
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setArcadeHintCollapsed(true)}
+                    className="text-[10px] text-stone-400 hover:text-stone-200 cursor-pointer shrink-0"
+                  >
+                    收起
+                  </button>
+                </div>
+                <div className="text-[10px] text-amber-200/80 font-mono">{kSessionInfo.rules_label}</div>
+                <div className="pt-1 border-t border-white/10 space-y-0.5 text-[11px] font-mono">
+                  <div className="flex items-center justify-between">
+                    <span className="text-stone-400 font-sans">本节累计净值</span>
+                    <span
+                      className={`font-black ${
+                        kSessionInfo.cumulative_net_money >= 0 ? 'text-emerald-300' : 'text-red-400'
+                      }`}
+                    >
+                      {kSessionInfo.cumulative_net_money > 0
+                        ? `+¥${kSessionInfo.cumulative_net_money}`
+                        : kSessionInfo.cumulative_net_money < 0
+                          ? `-¥${Math.abs(kSessionInfo.cumulative_net_money)}`
+                          : '¥0'}
+                    </span>
+                  </div>
+                  {kSessionInfo.rules.shugi_value > 0 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-stone-400 font-sans">本庄祝仪</span>
+                      <span
+                        className={`font-bold ${
+                          (kSessionInfo.live_shugi_chips[0] ?? 0) > 0
+                            ? 'text-amber-300'
+                            : (kSessionInfo.live_shugi_chips[0] ?? 0) < 0
+                              ? 'text-orange-300'
+                              : 'text-stone-400'
+                        }`}
+                      >
+                        {(kSessionInfo.live_shugi_chips[0] ?? 0) > 0 ? '+' : ''}
+                        {kSessionInfo.live_shugi_chips[0] ?? 0}枚 (
+                        {(kSessionInfo.live_shugi_money[0] ?? 0) >= 0 ? '+' : '-'}¥
+                        {Math.abs(kSessionInfo.live_shugi_money[0] ?? 0)})
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1231,134 +1308,334 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
         />
       )}
 
-      {/* === GAME END OVERLAY (终局成绩 / 役满体验结语) === */}
+      {/* === GAME END OVERLAY (终局成绩 / 役满体验结语 / 模拟打K雀庄结账单) === */}
       {status === 'game_end' && gameSummary && (
-        <div className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-[490px] bg-[#0e1b17] border border-amber-500/50 rounded-2xl shadow-2xl p-6 text-stone-100">
-            <div className="flex items-center gap-2.5 mb-4">
-              {arcadeInfo ? (
-                <Crown className="w-6 h-6 text-amber-300" />
-              ) : (
-                <Trophy className="w-6 h-6 text-amber-400" />
+        <div className="absolute inset-0 z-40 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
+          <div
+            className={`w-full max-h-[92%] overflow-y-auto bg-[#0e1b17] border border-amber-500/50 rounded-2xl shadow-2xl p-6 text-stone-100 ${
+              kSessionInfo?.latest_hanchan ? 'max-w-[700px]' : 'max-w-[490px]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2.5 mb-4">
+              <div className="flex items-center gap-2.5">
+                {kSessionInfo ? (
+                  <Coins className="w-6 h-6 text-amber-300" />
+                ) : arcadeInfo ? (
+                  <Crown className="w-6 h-6 text-amber-300" />
+                ) : (
+                  <Trophy className="w-6 h-6 text-amber-400" />
+                )}
+                <h3 className="text-xl font-bold">
+                  {kSessionInfo
+                    ? `模拟打K · 第 ${kSessionInfo.completed_hanchans}/${kSessionInfo.total_hanchans} 庄结账单`
+                    : arcadeInfo
+                      ? arcadeInfo.achieved_target
+                        ? `圆梦成功 · ${arcadeInfo.title}`
+                        : `体验局结束 · ${arcadeInfo.title}`
+                      : '对局结束 · 终局顺位'}
+                </h3>
+              </div>
+              {kSessionInfo && (
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 font-mono font-bold">
+                  {kSessionInfo.rules_label}
+                </span>
               )}
-              <h3 className="text-xl font-bold">
-                {arcadeInfo
-                  ? arcadeInfo.achieved_target
-                    ? `圆梦成功 · ${arcadeInfo.title}`
-                    : `体验局结束 · ${arcadeInfo.title}`
-                  : '对局结束 · 终局顺位'}
-              </h3>
             </div>
 
-            {arcadeInfo && (
-              <div
-                className={`mb-4 rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
-                  arcadeInfo.achieved_target
-                    ? 'bg-gradient-to-r from-amber-500/20 via-yellow-500/10 to-emerald-900/30 border-amber-400/55'
-                    : 'bg-black/35 border-white/15'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-bold text-amber-200">
-                    {arcadeInfo.mystery ? `盲盒揭晓：${arcadeInfo.title}` : `剧本：${arcadeInfo.title}`}
-                    <span className="ml-2 text-[11px] text-stone-300 font-normal">
-                      （{arcadeInfo.difficulty_label}）
-                    </span>
-                  </span>
-                  {arcadeInfo.newly_unlocked && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-stone-950">
-                      <Sparkles className="w-3 h-3" />
-                      新点亮役满图鉴！
-                    </span>
-                  )}
+            {/* Virtual K-Session Detailed Parlor Checkout */}
+            {kSessionInfo?.latest_hanchan ? (
+              <div className="space-y-4">
+                <div className="overflow-x-auto bg-black/30 rounded-xl border border-white/10 p-3">
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr className="text-[11px] text-stone-400 border-b border-white/10">
+                        <th className="py-1.5 px-2">顺位</th>
+                        <th className="py-1.5 px-2">玩家</th>
+                        <th className="py-1.5 px-2 text-right">终局分</th>
+                        <th className="py-1.5 px-2 text-right">精算 pt</th>
+                        <th className="py-1.5 px-2 text-right">牌点 ¥</th>
+                        <th className="py-1.5 px-2 text-right">祝仪</th>
+                        <th className="py-1.5 px-2 text-right">场代</th>
+                        <th className="py-1.5 px-2 text-right">本庄净值</th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono">
+                      {[...kSessionInfo.latest_hanchan.seats]
+                        .sort((a, b) => a.rank - b.rank)
+                        .map((s) => (
+                          <tr
+                            key={s.seat}
+                            className={`border-b border-white/5 ${
+                              s.seat === 0 ? 'bg-amber-500/10' : ''
+                            }`}
+                          >
+                            <td className="py-2 px-2">
+                              <span
+                                className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black ${
+                                  s.rank === 1
+                                    ? 'bg-amber-400 text-stone-950'
+                                    : s.rank === 4
+                                      ? 'bg-red-900/75 text-red-200'
+                                      : 'bg-stone-700 text-stone-200'
+                                }`}
+                              >
+                                {s.rank}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 font-sans font-bold text-stone-100">
+                              {s.name}
+                              {s.tobi_pt > 0 && (
+                                <span className="ml-1 text-[10px] px-1 rounded bg-emerald-500/20 text-emerald-300">
+                                  击飞+{s.tobi_pt}
+                                </span>
+                              )}
+                              {s.tobi_pt < 0 && (
+                                <span className="ml-1 text-[10px] px-1 rounded bg-red-500/20 text-red-300">
+                                  被飞{s.tobi_pt}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-right text-stone-200">{s.score.toLocaleString()}</td>
+                            <td
+                              className={`py-2 px-2 text-right ${
+                                s.total_pt >= 0 ? 'text-emerald-300' : 'text-red-400'
+                              }`}
+                              title={`原${s.raw_pt} + 返${s.oka_pt} + 马${s.uma_pt}${s.tobi_pt ? ` + 飞${s.tobi_pt}` : ''}`}
+                            >
+                              {s.total_pt >= 0 ? '+' : ''}
+                              {s.total_pt}
+                            </td>
+                            <td
+                              className={`py-2 px-2 text-right ${
+                                s.score_money >= 0 ? 'text-emerald-300' : 'text-red-400'
+                              }`}
+                            >
+                              {s.score_money >= 0 ? '+' : '-'}¥{Math.abs(s.score_money)}
+                            </td>
+                            <td
+                              className={`py-2 px-2 text-right ${
+                                s.shugi_money > 0
+                                  ? 'text-amber-300'
+                                  : s.shugi_money < 0
+                                    ? 'text-orange-300'
+                                    : 'text-stone-500'
+                              }`}
+                            >
+                              {s.shugi_chips === 0
+                                ? '0'
+                                : `${s.shugi_chips > 0 ? '+' : ''}${s.shugi_chips} (${s.shugi_money > 0 ? '+' : '-'}¥${Math.abs(s.shugi_money)})`}
+                            </td>
+                            <td className="py-2 px-2 text-right text-amber-300/80">-¥{s.table_fee}</td>
+                            <td
+                              className={`py-2 px-2 text-right font-black ${
+                                s.net_money >= 0 ? 'text-emerald-300' : 'text-red-400'
+                              }`}
+                            >
+                              {s.net_money >= 0 ? '+' : '-'}¥{Math.abs(s.net_money)}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
                 </div>
-                {arcadeInfo.achieved_target ? (
-                  <div className="text-amber-100/90">
-                    🎉 成功胡出{' '}
-                    <span className="font-bold text-amber-300">
-                      {(arcadeInfo.achieved_yaku || [arcadeInfo.title]).join(' + ')}
-                    </span>
-                    {arcadeInfo.achieved_points ? (
-                      <span className="ml-1.5 font-mono font-bold text-yellow-200">
-                        （{arcadeInfo.achieved_points.toLocaleString()} 点）
-                      </span>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className="text-stone-300">
-                    本局尚未达成目标役型，换副新牌山再来一局试试手感吧！（提示：{arcadeInfo.goal_hint}）
-                  </div>
-                )}
-              </div>
-            )}
 
-            <div className="space-y-2">
-              {[0, 1, 2, 3]
-                .sort((a, b) => (gameSummary.ranks[a] || 4) - (gameSummary.ranks[b] || 4))
-                .map((seat) => {
-                  const rank = gameSummary.ranks[seat];
-                  const score = gameSummary.scores[seat];
-                  return (
+                {/* Cumulative Session Ledger Bar */}
+                <div className="rounded-xl bg-black/40 border border-amber-400/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs text-stone-400">
+                      你的本节累计（已完成 {kSessionInfo.completed_hanchans}/{kSessionInfo.total_hanchans} 庄 · 纯虚拟）
+                    </div>
+                    <div className="text-xs font-mono text-stone-300 mt-1 flex flex-wrap gap-3">
+                      <span>
+                        牌点 {kSessionInfo.cumulative_score_money >= 0 ? '+' : '-'}¥
+                        {Math.abs(kSessionInfo.cumulative_score_money)}
+                      </span>
+                      <span>
+                        祝仪 {kSessionInfo.cumulative_shugi_chips >= 0 ? '+' : ''}
+                        {kSessionInfo.cumulative_shugi_chips}枚 (
+                        {kSessionInfo.cumulative_shugi_money >= 0 ? '+' : '-'}¥
+                        {Math.abs(kSessionInfo.cumulative_shugi_money)})
+                      </span>
+                      <span className="text-amber-300">累计场代 -¥{kSessionInfo.cumulative_fees}</span>
+                    </div>
+                  </div>
+                  <div className="text-right">
                     <div
-                      key={seat}
-                      className={`flex items-center justify-between px-4 py-2.5 rounded-xl border ${
-                        rank === 1 ? 'bg-amber-500/15 border-amber-400/50' : 'bg-black/30 border-white/10'
+                      className={`text-2xl font-black font-mono ${
+                        kSessionInfo.cumulative_net_money >= 0 ? 'text-emerald-300' : 'text-red-400'
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm ${
-                            rank === 1
-                              ? 'bg-amber-400 text-stone-950'
-                              : rank === 4
-                                ? 'bg-red-900/70 text-red-200'
-                                : 'bg-stone-700 text-stone-200'
+                      {kSessionInfo.cumulative_net_money >= 0 ? '+' : '-'}¥
+                      {Math.abs(kSessionInfo.cumulative_net_money).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-stone-400">本节净盈亏</div>
+                  </div>
+                </div>
+
+                {/* Show Anti-Gambling Reality Insight immediately when full session finishes */}
+                {kSessionInfo.status === 'finished' && kSessionInfo.insight && (
+                  <div className="rounded-xl bg-amber-950/40 border border-amber-400/50 px-4 py-3 space-y-1.5 text-xs">
+                    <div className="font-black text-amber-200 flex items-center gap-1.5">
+                      <ShieldAlert className="w-4 h-4 text-amber-400" />
+                      本节完结 · 防上头冷静账单
+                    </div>
+                    <div className="font-bold text-stone-100">{kSessionInfo.insight.headline}</div>
+                    <ul className="list-disc pl-4 space-y-1 text-[11px] text-stone-300 leading-relaxed">
+                      {kSessionInfo.insight.bullets.map((b, i) => (
+                        <li key={i}>{b}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
+                  {kSessionInfo.status !== 'finished' &&
+                    kSessionInfo.completed_hanchans < kSessionInfo.total_hanchans &&
+                    onNextKHanchan && (
+                      <button
+                        type="button"
+                        onClick={onNextKHanchan}
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg font-black text-sm bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-stone-950 shadow-lg cursor-pointer"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        进入第 {kSessionInfo.completed_hanchans + 1}/{kSessionInfo.total_hanchans} 庄
+                      </button>
+                    )}
+                  {kSessionInfo.status !== 'finished' && onFinishKSession && (
+                    <button
+                      type="button"
+                      onClick={onFinishKSession}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm bg-stone-700 hover:bg-stone-600 text-white cursor-pointer"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      提前结账离桌
+                    </button>
+                  )}
+                  {kSessionInfo.status === 'finished' && onNewGame && (
+                    <button
+                      type="button"
+                      onClick={onNewGame}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg font-black text-sm bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg cursor-pointer"
+                    >
+                      <Receipt className="w-4 h-4" />
+                      返回雀庄看完整走势图
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
+                {arcadeInfo && (
+                  <div
+                    className={`mb-4 rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+                      arcadeInfo.achieved_target
+                        ? 'bg-gradient-to-r from-amber-500/20 via-yellow-500/10 to-emerald-900/30 border-amber-400/55'
+                        : 'bg-black/35 border-white/15'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-bold text-amber-200">
+                        {arcadeInfo.mystery ? `盲盒揭晓：${arcadeInfo.title}` : `剧本：${arcadeInfo.title}`}
+                        <span className="ml-2 text-[11px] text-stone-300 font-normal">
+                          （{arcadeInfo.difficulty_label}）
+                        </span>
+                      </span>
+                      {arcadeInfo.newly_unlocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-stone-950">
+                          <Sparkles className="w-3 h-3" />
+                          新点亮役满图鉴！
+                        </span>
+                      )}
+                    </div>
+                    {arcadeInfo.achieved_target ? (
+                      <div className="text-amber-100/90">
+                        🎉 成功胡出{' '}
+                        <span className="font-bold text-amber-300">
+                          {(arcadeInfo.achieved_yaku || [arcadeInfo.title]).join(' + ')}
+                        </span>
+                        {arcadeInfo.achieved_points ? (
+                          <span className="ml-1.5 font-mono font-bold text-yellow-200">
+                            （{arcadeInfo.achieved_points.toLocaleString()} 点）
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div className="text-stone-300">
+                        本局尚未达成目标役型，换副新牌山再来一局试试手感吧！（提示：{arcadeInfo.goal_hint}）
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {[0, 1, 2, 3]
+                    .sort((a, b) => (gameSummary.ranks[a] || 4) - (gameSummary.ranks[b] || 4))
+                    .map((seat) => {
+                      const rank = gameSummary.ranks[seat];
+                      const score = gameSummary.scores[seat];
+                      return (
+                        <div
+                          key={seat}
+                          className={`flex items-center justify-between px-4 py-2.5 rounded-xl border ${
+                            rank === 1 ? 'bg-amber-500/15 border-amber-400/50' : 'bg-black/30 border-white/10'
                           }`}
                         >
-                          {rank}
-                        </span>
-                        <div>
-                          <div className="font-bold text-sm">{gameSummary.names[seat]}</div>
-                          <div className="text-[11px] text-stone-400">{gameSummary.seat_engines[seat]}</div>
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm ${
+                                rank === 1
+                                  ? 'bg-amber-400 text-stone-950'
+                                  : rank === 4
+                                    ? 'bg-red-900/70 text-red-200'
+                                    : 'bg-stone-700 text-stone-200'
+                              }`}
+                            >
+                              {rank}
+                            </span>
+                            <div>
+                              <div className="font-bold text-sm">{gameSummary.names[seat]}</div>
+                              <div className="text-[11px] text-stone-400">{gameSummary.seat_engines[seat]}</div>
+                            </div>
+                          </div>
+                          <div className="font-mono font-bold text-lg">{score}</div>
                         </div>
-                      </div>
-                      <div className="font-mono font-bold text-lg">{score}</div>
-                    </div>
-                  );
-                })}
-            </div>
+                      );
+                    })}
+                </div>
 
-            <div className="mt-6 flex items-center justify-end gap-3">
-              {arcadeInfo && onRematch && (
-                <button
-                  type="button"
-                  onClick={onRematch}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-extrabold text-sm bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-stone-950 shadow-lg cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  {arcadeInfo.mystery ? '再抽一个盲盒' : '再来一把此剧本'}
-                </button>
-              )}
-              {!arcadeInfo && onOpenReview && gameSummary.replay_id && (
-                <button
-                  type="button"
-                  onClick={() => onOpenReview(gameSummary.replay_id)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
-                >
-                  <Eye className="w-4 h-4" />
-                  立即 AI 复盘
-                </button>
-              )}
-              {onNewGame && (
-                <button
-                  type="button"
-                  onClick={onNewGame}
-                  className="px-4 py-2 rounded-lg font-semibold text-sm bg-stone-700 hover:bg-stone-600 text-white cursor-pointer"
-                >
-                  {arcadeInfo ? '返回体验馆' : '返回大厅'}
-                </button>
-              )}
-            </div>
+                <div className="mt-6 flex items-center justify-end gap-3">
+                  {arcadeInfo && onRematch && (
+                    <button
+                      type="button"
+                      onClick={onRematch}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-extrabold text-sm bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-stone-950 shadow-lg cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      {arcadeInfo.mystery ? '再抽一个盲盒' : '再来一把此剧本'}
+                    </button>
+                  )}
+                  {!arcadeInfo && onOpenReview && gameSummary.replay_id && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReview(gameSummary.replay_id)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4" />
+                      立即 AI 复盘
+                    </button>
+                  )}
+                  {onNewGame && (
+                    <button
+                      type="button"
+                      onClick={onNewGame}
+                      className="px-4 py-2 rounded-lg font-semibold text-sm bg-stone-700 hover:bg-stone-600 text-white cursor-pointer"
+                    >
+                      {arcadeInfo ? '返回体验馆' : '返回大厅'}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

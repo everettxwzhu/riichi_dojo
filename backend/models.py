@@ -142,6 +142,7 @@ class RoundSummary(BaseModel):
     tenpai_seats: list[int] = Field(default_factory=list)
     all_hands: list[list[str]] = Field(default_factory=list)
     wall_hash: str = ""
+    shugi_summary: Optional[dict[str, Any]] = None
 
 
 class GameSummary(BaseModel):
@@ -186,6 +187,7 @@ class TableState(BaseModel):
     coach_advice: Optional[CoachAdvice] = None
     tenhou_toggles: dict[str, bool] = Field(default_factory=lambda: {"auto_win": False, "no_call": False, "auto_tsumogiri": False})
     arcade_info: Optional[dict[str, Any]] = None
+    k_session_info: Optional[dict[str, Any]] = None
 
 
 class ReplayMeta(BaseModel):

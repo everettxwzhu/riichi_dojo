@@ -183,6 +183,7 @@ export interface RoundSummary {
   tenpai_seats: number[];
   all_hands: string[][];
   wall_hash?: string;
+  shugi_summary?: ShugiSummary | null;
 }
 
 export interface GameSummary {
@@ -233,6 +234,7 @@ export interface TableState {
   coach_advice: CoachAdvice | null;
   tenhou_toggles: TenhouToggles;
   arcade_info?: ArcadeInfo | null;
+  k_session_info?: TableKSessionInfo | null;
 }
 
 export interface CodenameStyleOption {
@@ -823,4 +825,156 @@ export interface ArcadeCatalogResponse {
   yakuman_unlocked_count: number;
   yakuman_total_count: number;
   total_arcade_games: number;
+}
+
+export interface ShugiWinnerDetail {
+  seat: number;
+  name: string;
+  is_tsumo: boolean;
+  from_seat: number;
+  ippatsu: number;
+  aka: number;
+  ura: number;
+  yakuman_each: number;
+  chips_each: number;
+  chips_total: number;
+  money_total: number;
+  tags: string[];
+}
+
+export interface ShugiSummary {
+  shugi_value: number;
+  chip_deltas: number[];
+  money_deltas: number[];
+  details: ShugiWinnerDetail[];
+}
+
+export interface KRulesConfig {
+  preset_id: string;
+  rate_per_1000: number;
+  shugi_value: number;
+  shugi_open_aka: boolean;
+  shugi_yakuman: boolean;
+  uma: number[];
+  start_score: number;
+  return_score: number;
+  rounding: '5_down_6_up' | 'exact';
+  tobi_bonus_pt: number;
+  table_fee_per_hanchan: number;
+  top_fee: number;
+  total_hanchans: number;
+  mode: '4p-red-half' | '4p-red-east';
+  rule_preset: 'tenhou' | 'majsoul' | 'mleague';
+  opponent_tier: 'casual' | 'parlor' | 'strong';
+  ai_delay_ms: number;
+}
+
+export interface KPresetItem {
+  id: string;
+  name: string;
+  tag: string;
+  summary: string;
+  rules: KRulesConfig;
+}
+
+export interface KHanchanSeatLedger {
+  seat: number;
+  name: string;
+  rank: number;
+  score: number;
+  raw_pt: number;
+  oka_pt: number;
+  uma_pt: number;
+  tobi_pt: number;
+  total_pt: number;
+  score_money: number;
+  shugi_chips: number;
+  shugi_money: number;
+  table_fee: number;
+  net_money: number;
+}
+
+export interface KHanchanSettlement {
+  hanchan_index: number;
+  completed_at: string;
+  scores: number[];
+  ranks: number[];
+  tobi_triggered: boolean;
+  tobi_winner_seat: number | null;
+  tobi_loser_seat: number | null;
+  seats: KHanchanSeatLedger[];
+  human_rank: number;
+  human_score: number;
+  human_total_pt: number;
+  human_score_money: number;
+  human_shugi_chips: number;
+  human_shugi_money: number;
+  human_table_fee: number;
+  human_net_money: number;
+}
+
+export interface KAntiGamblingInsight {
+  headline: string;
+  avg_rank: number;
+  per_hanchan_net: number;
+  table_rake_total: number;
+  proj_10_sessions_net: number;
+  proj_10_sessions_fees: number;
+  bullets: string[];
+}
+
+export interface KSessionRecord {
+  session_id: string;
+  created_at: string;
+  finished_at: string;
+  status: 'playing' | 'between_hanchans' | 'finished';
+  rules: KRulesConfig;
+  rules_label: string;
+  player_names: string[];
+  current_hanchan_index: number;
+  current_game_id: string | null;
+  live_shugi_chips: number[];
+  hanchans: KHanchanSettlement[];
+  cumulative_score_money: number;
+  cumulative_shugi_chips: number;
+  cumulative_shugi_money: number;
+  cumulative_fees: number;
+  cumulative_net_money: number;
+  seat_cumulative_net: number[];
+  insight: KAntiGamblingInsight | null;
+}
+
+export interface TableKSessionInfo {
+  session_id: string;
+  status: 'playing' | 'between_hanchans' | 'finished';
+  rules: KRulesConfig;
+  rules_label: string;
+  current_hanchan_index: number;
+  completed_hanchans: number;
+  total_hanchans: number;
+  live_shugi_chips: number[];
+  live_shugi_money: number[];
+  cumulative_score_money: number;
+  cumulative_shugi_chips: number;
+  cumulative_shugi_money: number;
+  cumulative_fees: number;
+  cumulative_net_money: number;
+  seat_cumulative_net: number[];
+  latest_hanchan: KHanchanSettlement | null;
+  hanchans: KHanchanSettlement[];
+  insight: KAntiGamblingInsight | null;
+}
+
+export interface KSessionOverviewResponse {
+  presets: KPresetItem[];
+  active_session: KSessionRecord | null;
+  history: KSessionRecord[];
+  lifetime: {
+    total_sessions: number;
+    total_hanchans: number;
+    total_net_money: number;
+    total_score_money: number;
+    total_shugi_money: number;
+    total_fees: number;
+  };
 }

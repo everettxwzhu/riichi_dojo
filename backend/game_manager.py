@@ -14,6 +14,7 @@ from riichi_engine import ActionType, MeldType, RuleConfig
 
 from backend.engines.base import BaseSeatEngine, EngineDecision
 from backend.engines.registry import create_seat_engine, get_engine_display_name, list_engines
+from backend.k_session import KRulesConfig, compute_round_shugi, k_session_store
 from backend.llm_protocol import build_rdmp_packet
 from backend.yaku_arcade import (
     build_arcade_scenario_env,
@@ -292,12 +293,19 @@ class GameSession:
         persist_checkpoint: bool = True,
         persist_replay: bool = True,
         arcade_info: Optional[dict[str, Any]] = None,
+        k_session_id: Optional[str] = None,
+        k_rules: Optional[KRulesConfig] = None,
     ):
         self.game_id = game_id_override or uuid.uuid4().hex[:10]
         self.config = config
         self.persist_checkpoint = persist_checkpoint
         self.persist_replay = persist_replay
         self.arcade_info: Optional[dict[str, Any]] = dict(arcade_info) if arcade_info else None
+        self.k_session_id: Optional[str] = k_session_id
+        self.k_rules: Optional[KRulesConfig] = k_rules
+        self._k_settled: bool = False
+        self._last_tobi_winner: Optional[int] = None
+        self._last_tobi_loser: Optional[int] = None
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if prebuilt_env is not None:
             self.env, self.obs_dict = prebuilt_env
@@ -722,6 +730,11 @@ class GameSession:
             coach_advice=advice_to_send,
             tenhou_toggles=dict(self.tenhou_toggles),
             arcade_info=dict(self.arcade_info) if self.arcade_info else None,
+            k_session_info=(
+                k_session_store.build_table_k_info(self.k_session_id)
+                if self.k_session_id
+                else None
+            ),
         )
 
     def get_state(self) -> TableState:
@@ -1159,6 +1172,20 @@ class GameSession:
                 honba_deltas[primary.seat] = rr_honba * 300
                 honba_deltas[primary.from_seat] = -rr_honba * 300
 
+        shugi_summary: Optional[dict[str, Any]] = None
+        if self.k_session_id and self.k_rules and kind == "hora" and winners:
+            shugi_summary = compute_round_shugi(winners, self.k_rules)
+            if shugi_summary is not None:
+                k_session_store.add_live_shugi(self.k_session_id, shugi_summary["chip_deltas"])
+            busted_seats = [s for s in range(4) if scores_after[s] < 0]
+            if busted_seats:
+                primary_w = winners[0]
+                if not primary_w.is_tsumo and primary_w.from_seat in busted_seats:
+                    self._last_tobi_loser = primary_w.from_seat
+                else:
+                    self._last_tobi_loser = min(busted_seats, key=lambda s: scores_after[s])
+                self._last_tobi_winner = primary_w.seat
+
         self.round_summary = RoundSummary(
             kind=kind,  # type: ignore[arg-type]
             reason=reason,
@@ -1175,6 +1202,7 @@ class GameSession:
             tenpai_seats=tenpai_seats,
             all_hands=all_hands,
             wall_hash=wall_hash,
+            shugi_summary=shugi_summary,
         )
 
         # Record Yaku / Yakuman encyclopedia achievements for human wins (both Arcade & Ranked!)
@@ -1297,6 +1325,11 @@ class GameSession:
             coach_advice=None,
             tenhou_toggles=dict(self.tenhou_toggles),
             arcade_info=dict(self.arcade_info) if self.arcade_info else None,
+            k_session_info=(
+                k_session_store.build_table_k_info(self.k_session_id)
+                if self.k_session_id
+                else None
+            ),
         )
 
     def _save_replay(self) -> str:
@@ -1390,11 +1423,23 @@ class GameSession:
         self.frozen_state = None
         self._clear_checkpoint_if_mine()
         replay_id = self._save_replay()
+        final_scores = list(self.env.scores())
+        final_ranks = [int(r) for r in self.env.ranks()]
+        if self.k_session_id and not self._k_settled:
+            self._k_settled = True
+            k_session_store.record_hanchan_end(
+                self.k_session_id,
+                scores=final_scores,
+                ranks=final_ranks,
+                names=list(self.player_names),
+                tobi_winner_seat=self._last_tobi_winner,
+                tobi_loser_seat=self._last_tobi_loser,
+            )
         self.game_summary = GameSummary(
             game_id=self.game_id,
             replay_id=replay_id,
-            scores=list(self.env.scores()),
-            ranks=[int(r) for r in self.env.ranks()],
+            scores=final_scores,
+            ranks=final_ranks,
             names=list(self.player_names),
             seat_engines=list(self.config.seat_engines),
         )
@@ -1977,6 +2022,79 @@ class GameManager:
         increment_arcade_played()
         self.sessions[session.game_id] = session
         return session
+
+    def _resolve_k_opponents(self, tier: str) -> list[str]:
+        if tier == "casual":
+            return ["balanced", "efficiency", "tsumogiri"]
+        if tier == "strong":
+            avail = [e for e in list_engines() if e.available]
+            mortal = next((e.id for e in avail if e.id.startswith("mortal")), "balanced")
+            ako = next((e.id for e in avail if e.id == "akochan"), mortal)
+            return [mortal, ako, mortal]
+        avail = [e for e in list_engines() if e.available]
+        ako = next((e.id for e in avail if e.id == "akochan_top"), None) or next(
+            (e.id for e in avail if e.id == "akochan"), "efficiency"
+        )
+        return ["balanced", ako, "efficiency"]
+
+    async def _launch_k_hanchan(
+        self,
+        k_sess: dict[str, Any],
+        hanchan_index: int,
+    ) -> GameSession:
+        if len(self.sessions) > 6:
+            oldest_id = next(iter(self.sessions))
+            old = self.sessions.pop(oldest_id)
+            await old.close()
+
+        rules = KRulesConfig(**k_sess["rules"])
+        opp = self._resolve_k_opponents(rules.opponent_tier)
+        cfg = GameConfig(
+            mode=rules.mode,
+            rule_preset=rules.rule_preset,
+            random_first_dealer=True,
+            human_seat=0,
+            seat_engines=["human", opp[0], opp[1], opp[2]],
+            coach_engine="balanced",
+            coach_mode="off",
+            ai_delay_ms=max(120, min(1200, int(rules.ai_delay_ms))),
+        )
+        session = GameSession(
+            cfg,
+            player_names_override=list(k_sess["player_names"]),
+            persist_checkpoint=False,
+            persist_replay=False,
+            k_session_id=k_sess["session_id"],
+            k_rules=rules,
+        )
+        k_session_store.attach_game(k_sess["session_id"], session.game_id, hanchan_index)
+        self.sessions[session.game_id] = session
+        return session
+
+    async def create_k_session(self, rules: KRulesConfig) -> tuple[dict[str, Any], GameSession]:
+        pack = resolve_seat_codenames("izakaya")
+        names = [f"{pack[0]}(你)", pack[1], pack[2], pack[3]]
+        k_sess = k_session_store.create_session(rules, names)
+        game_sess = await self._launch_k_hanchan(k_sess, hanchan_index=1)
+        return k_sess, game_sess
+
+    async def start_next_k_hanchan(self, session_id: str) -> tuple[dict[str, Any], GameSession]:
+        k_sess = k_session_store.active
+        if not k_sess or k_sess["session_id"] != session_id:
+            raise ValueError("未找到进行中的模拟打K场次")
+        if k_sess.get("status") == "finished":
+            raise ValueError("本节模拟打K已结束结账")
+        cur_gid = k_sess.get("current_game_id")
+        if cur_gid and cur_gid in self.sessions:
+            existing = self.sessions[cur_gid]
+            if existing.status != "game_end" and not existing.env.done():
+                return k_sess, existing
+        next_idx = len(k_sess.get("hanchans") or []) + 1
+        rules = KRulesConfig(**k_sess["rules"])
+        if next_idx > rules.total_hanchans:
+            raise ValueError("本节全部半庄已完成")
+        game_sess = await self._launch_k_hanchan(k_sess, hanchan_index=next_idx)
+        return k_sess, game_sess
 
     def get(self, game_id: str) -> Optional[GameSession]:
         return self.sessions.get(game_id)

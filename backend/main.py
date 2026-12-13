@@ -28,6 +28,7 @@ from backend.external_sync import (
     update_account_meta,
 )
 from backend.game_manager import GameManager, mask_event_for_player
+from backend.k_session import KRulesConfig, k_session_store
 from backend.llm_client import (
     MATCH_SUMMARY_SYSTEM_PROMPT,
     fetch_llm_models,
@@ -1076,6 +1077,59 @@ async def start_arcade_game(req: ArcadeStartRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"启动役满体验剧本失败: {e}")
+
+
+# --- Virtual Parlor K-Rate Session (模拟雀庄 · 打K 体验场) ---
+
+@app.get("/api/k-session/state")
+async def get_k_session_state() -> dict[str, Any]:
+    return k_session_store.get_overview_payload()
+
+
+@app.post("/api/k-session/start")
+async def start_k_session(rules: KRulesConfig) -> dict[str, Any]:
+    try:
+        k_sess, game_sess = await game_manager.create_k_session(rules)
+        return {
+            "session": k_sess,
+            "game_id": game_sess.game_id,
+            "state": game_sess.get_state().model_dump(),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"开启模拟打K场次失败: {e}")
+
+
+@app.post("/api/k-session/{session_id}/next-hanchan")
+async def next_k_hanchan(session_id: str) -> dict[str, Any]:
+    try:
+        k_sess, game_sess = await game_manager.start_next_k_hanchan(session_id)
+        return {
+            "session": k_sess,
+            "game_id": game_sess.game_id,
+            "state": game_sess.get_state().model_dump(),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"开启下一半庄失败: {e}")
+
+
+@app.post("/api/k-session/{session_id}/finish")
+async def finish_k_session(session_id: str) -> dict[str, Any]:
+    finished = k_session_store.finish_session(session_id)
+    if finished is None:
+        raise HTTPException(status_code=404, detail="未找到进行中的打K场次")
+    return {"session": finished}
+
+
+@app.delete("/api/k-session/history/{session_id}")
+async def delete_k_session_history(session_id: str) -> dict[str, Any]:
+    ok = k_session_store.delete_history(session_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该打K历史记录")
+    return {"ok": True, "session_id": session_id}
 
 
 # Serve built React app in production mode

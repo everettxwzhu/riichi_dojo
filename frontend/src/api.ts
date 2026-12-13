@@ -8,6 +8,9 @@ import type {
   DivergenceReport,
   EngineInfo,
   GameConfig,
+  KRulesConfig,
+  KSessionOverviewResponse,
+  KSessionRecord,
   LlmSettingsPublic,
   MistakeAnswerGrade,
   MistakeDeckResponse,
@@ -354,6 +357,28 @@ export const api = {
     jsonFetch<{ game_id: string; arcade_info: ArcadeInfo; state: TableState }>('/api/arcade/start', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // Virtual Parlor K-Rate Session
+  getKSessionState: () => jsonFetch<KSessionOverviewResponse>('/api/k-session/state'),
+  startKSession: (rules: KRulesConfig) =>
+    jsonFetch<{ session: KSessionRecord; game_id: string; state: TableState }>('/api/k-session/start', {
+      method: 'POST',
+      body: JSON.stringify(rules),
+    }),
+  nextKHanchan: (sessionId: string) =>
+    jsonFetch<{ session: KSessionRecord; game_id: string; state: TableState }>(
+      `/api/k-session/${encodeURIComponent(sessionId)}/next-hanchan`,
+      { method: 'POST' },
+    ),
+  finishKSession: (sessionId: string) =>
+    jsonFetch<{ session: KSessionRecord }>(
+      `/api/k-session/${encodeURIComponent(sessionId)}/finish`,
+      { method: 'POST' },
+    ),
+  deleteKSessionHistory: (sessionId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/k-session/history/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
     }),
 };
 
