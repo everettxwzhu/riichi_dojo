@@ -387,6 +387,7 @@ export interface LlmSettingsPublic {
   provider: string;
   base_url: string;
   model: string;
+  cached_models?: string[];
   temperature: number;
   has_api_key: boolean;
   api_key_masked: string;

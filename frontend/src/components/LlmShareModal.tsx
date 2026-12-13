@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Check,
@@ -27,12 +27,14 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
   const [tab, setTab] = useState<'coach' | 'prompt' | 'json'>('coach');
   const [copied, setCopied] = useState(false);
 
-  // Direct LLM settings & streaming state
+  // Direct LLM settings, dynamic model list & streaming state
   const [settings, setSettings] = useState<LlmSettingsPublic | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [provider, setProvider] = useState('deepseek');
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/v1');
-  const [model, setModel] = useState('deepseek-chat');
+  const [model, setModel] = useState('');
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
@@ -48,7 +50,7 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
   const autoStartedRef = useRef(false);
 
   const startExplain = useCallback(
-    async (extraQ?: string) => {
+    async (extraQ?: string, modelOverride?: string) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -60,6 +62,7 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
       setUsedModel('');
 
       try {
+        const chosenModel = (modelOverride !== undefined ? modelOverride : model).trim();
         const resp = await fetch('/api/llm/explain', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -67,6 +70,7 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
             rdmp_prompt: packet.prompt_markdown,
             extra_question: extraQ?.trim() || undefined,
             divergence_context: divergenceContext || undefined,
+            model: chosenModel || undefined,
           }),
           signal: ctrl.signal,
         });
@@ -112,25 +116,67 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
         setStreaming(false);
       }
     },
-    [packet.prompt_markdown, divergenceContext],
+    [packet.prompt_markdown, divergenceContext, model],
   );
 
-  // Load saved LLM settings on mount; auto-start streaming explanation if configured!
+  const refreshModels = useCallback(
+    async (opts?: { provider?: string; base_url?: string; api_key?: string }) => {
+      setFetchingModels(true);
+      try {
+        const res = await api.fetchLlmModels({
+          provider: opts?.provider ?? provider,
+          base_url: opts?.base_url ?? baseUrl,
+          api_key: opts?.api_key !== undefined ? opts.api_key : apiKeyInput.trim() || undefined,
+        });
+        if (res.ok && res.models.length > 0) {
+          setAvailableModels(res.models);
+          return res.models;
+        }
+        if (!res.ok && res.error) {
+          setTestResult({ ok: false, msg: res.error });
+        }
+        return [];
+      } catch (e) {
+        setTestResult({ ok: false, msg: e instanceof Error ? e.message : String(e) });
+        return [];
+      } finally {
+        setFetchingModels(false);
+      }
+    },
+    [provider, baseUrl, apiKeyInput],
+  );
+
+  // Load saved LLM settings on mount; auto-fetch models if empty, and auto-stream if configured!
   useEffect(() => {
     let active = true;
     api
       .getLlmSettings()
-      .then((s) => {
+      .then(async (s) => {
         if (!active) return;
         setSettings(s);
         setProvider(s.provider);
         setBaseUrl(s.base_url);
-        setModel(s.model);
+        let chosen = s.model || '';
+        const cached = s.cached_models || [];
+        if (cached.length > 0) {
+          setAvailableModels(cached);
+          if (!chosen) chosen = cached[0];
+        } else if (s.configured) {
+          const fetched = await api
+            .fetchLlmModels({ provider: s.provider, base_url: s.base_url })
+            .catch(() => ({ ok: false, models: [] as string[] }));
+          if (!active) return;
+          if (fetched.ok && fetched.models.length > 0) {
+            setAvailableModels(fetched.models);
+            if (!chosen) chosen = fetched.models[0];
+          }
+        }
+        setModel(chosen);
         if (!s.configured) {
           setShowSettings(true);
         } else if (!autoStartedRef.current) {
           autoStartedRef.current = true;
-          startExplain();
+          startExplain(undefined, chosen);
         }
       })
       .catch(() => {
@@ -140,16 +186,40 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
       active = false;
       abortRef.current?.abort();
     };
-  }, [startExplain]);
+  }, []);
+
+  const activePreset = settings?.presets.find((p) => p.id === provider);
+
+  const modelChoices = useMemo(() => {
+    const list = availableModels.length > 0 ? availableModels : activePreset?.suggested_models || [];
+    if (model && !list.includes(model)) {
+      return [model, ...list];
+    }
+    return list;
+  }, [availableModels, activePreset, model]);
 
   const handleSelectPreset = (presetId: string) => {
     setProvider(presetId);
     const p = settings?.presets.find((x) => x.id === presetId);
     if (p && presetId !== 'custom') {
       setBaseUrl(p.base_url);
-      if (p.default_model) setModel(p.default_model);
     }
+    setAvailableModels([]);
+    setModel('');
     setTestResult(null);
+  };
+
+  const handleSwitchModel = async (nextModel: string) => {
+    setModel(nextModel);
+    try {
+      const updated = await api.setActiveLlmModel(nextModel);
+      setSettings(updated);
+    } catch {
+      // ignore
+    }
+    if (settings?.configured && nextModel) {
+      startExplain(followUp, nextModel);
+    }
   };
 
   const handleSaveSettings = async (andExplain = false) => {
@@ -161,16 +231,25 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
         base_url: baseUrl,
         model,
         api_key: apiKeyInput.trim() ? apiKeyInput.trim() : undefined,
+        cached_models: availableModels.length > 0 ? availableModels : undefined,
       });
       setSettings(updated);
       setApiKeyInput('');
-      if (updated.configured) {
-        setShowSettings(false);
-        if (andExplain) {
-          startExplain(followUp);
+      if (!updated.configured) {
+        setTestResult({ ok: false, msg: '请填写 Base URL 与 API Key' });
+        return;
+      }
+      let nextModel = model || updated.model;
+      if (availableModels.length === 0) {
+        const fetched = await refreshModels({ provider, base_url: baseUrl });
+        if (fetched.length > 0 && !nextModel) {
+          nextModel = fetched[0];
+          setModel(nextModel);
         }
-      } else {
-        setTestResult({ ok: false, msg: '配置尚未完整（请检查 Base URL、模型名与 API Key）' });
+      }
+      setShowSettings(false);
+      if (andExplain) {
+        startExplain(followUp, nextModel);
       }
     } catch (e) {
       setTestResult({ ok: false, msg: e instanceof Error ? e.message : String(e) });
@@ -190,11 +269,17 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
         api_key: apiKeyInput.trim() ? apiKeyInput.trim() : undefined,
       });
       setApiKeyInput('');
+      const fetched = await refreshModels({ provider, base_url: baseUrl });
+      const chosen = model || fetched[0] || '';
+      if (!model && chosen) setModel(chosen);
       const refreshed = await api.getLlmSettings();
       setSettings(refreshed);
-      const res = await api.testLlmSettings();
+      const res = await api.testLlmSettings(chosen || undefined);
       if (res.ok) {
-        setTestResult({ ok: true, msg: `连接成功（${res.model}）：${res.reply}` });
+        setTestResult({
+          ok: true,
+          msg: `连接成功（${res.model} · 共拉取 ${fetched.length} 个模型）：${res.reply}`,
+        });
       } else {
         setTestResult({ ok: false, msg: res.error || '连接失败' });
       }
@@ -231,28 +316,48 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
     }
   };
 
-  const activePreset = settings?.presets.find((p) => p.id === provider);
-
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-[820px] max-h-[90vh] flex flex-col bg-[#0f1b18] border border-emerald-600/50 rounded-2xl shadow-2xl text-stone-100 overflow-hidden">
+      <div className="w-full max-w-[840px] max-h-[90vh] flex flex-col bg-[#0f1b18] border border-emerald-600/50 rounded-2xl shadow-2xl text-stone-100 overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between bg-black/25">
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-black/25">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
               <h3 className="font-bold text-sm text-white truncate">
                 AI 教练深度解读（{packet.schema}）
               </h3>
-              {settings?.configured && (
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-mono">
-                  {usedModel || settings.model}
-                </span>
-              )}
             </div>
             <p className="text-[11px] text-stone-400 mt-0.5 truncate">{packet.summary}</p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Dynamic live model picker right inside modal header! */}
+            {settings?.configured && (
+              <div className="flex items-center gap-1">
+                <select
+                  value={model || usedModel}
+                  onChange={(e) => handleSwitchModel(e.target.value)}
+                  className="max-w-[200px] bg-[#182521] border border-emerald-500/45 rounded-lg px-2 py-1 text-[11px] font-mono text-emerald-100"
+                  title="随时切换当前解读使用的模型"
+                >
+                  {modelChoices.length === 0 && <option value="">点击右侧拉取模型</option>}
+                  {modelChoices.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={fetchingModels}
+                  onClick={() => refreshModels()}
+                  title="从接口重新拉取可用模型列表"
+                  className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-stone-300 cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${fetchingModels ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -337,12 +442,12 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
         {/* === TAB 1: DIRECT STREAMING LLM COACH === */}
         {tab === 'coach' ? (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-            {/* Collapsible LLM Provider Settings Panel */}
+            {/* Collapsible LLM Provider Settings Panel (No forced model lock!) */}
             {showSettings && (
               <div className="p-4 bg-[#0b1512] border-b border-emerald-700/40 space-y-3 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-emerald-200">
-                    配置直连 LLM（密钥仅保存在本机 data/llm_settings.json，绝不上传）
+                    配置直连接口（只填 Base URL 与密钥，模型自动从接口拉取并随时切换）
                   </span>
                   {settings?.configured && (
                     <button
@@ -355,7 +460,6 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
                   )}
                 </div>
 
-                {/* Provider preset buttons */}
                 <div className="flex flex-wrap gap-1.5">
                   {(settings?.presets || []).map((p) => (
                     <button
@@ -372,9 +476,8 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
                     </button>
                   ))}
                 </div>
-                {activePreset?.hint && <div className="text-[11px] text-stone-400">{activePreset.hint}</div>}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-stone-400 mb-1">API Base URL</label>
                     <input
@@ -384,30 +487,6 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
                       placeholder="https://api.deepseek.com/v1"
                       className="w-full bg-black/45 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-stone-100"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-stone-400 mb-1">模型名</label>
-                    <input
-                      type="text"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      placeholder="deepseek-chat / gemini-2.5-flash"
-                      className="w-full bg-black/45 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-mono text-stone-100"
-                    />
-                    {activePreset && activePreset.suggested_models.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {activePreset.suggested_models.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setModel(m)}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-stone-300 cursor-pointer"
-                          >
-                            {m}
-                          </button>
-                        ))}
-                      </div>
-                    )}
                   </div>
                   <div>
                     <label className="block text-[11px] text-stone-400 mb-1">
@@ -441,6 +520,15 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
                     )}
                   </div>
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={fetchingModels}
+                      onClick={() => refreshModels()}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-amber-200 cursor-pointer disabled:opacity-40"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                      拉取模型列表
+                    </button>
                     <button
                       type="button"
                       disabled={testingConn}
@@ -501,12 +589,12 @@ export const LlmShareModal: React.FC<LlmShareModalProps> = ({ packet, divergence
               ) : streaming ? (
                 <div className="flex items-center gap-2.5 text-xs text-emerald-300 py-8 justify-center">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>正在结合 Rust 精确进张与安全度数据流式解读 Mortal 选择…</span>
+                  <span>正在使用 {model || usedModel || '所选模型'} 流式解读 Mortal 选择…</span>
                 </div>
               ) : !showSettings ? (
                 <div className="py-10 text-center space-y-3">
                   <div className="text-xs text-stone-400">
-                    点击下方按钮，将 RDMP 精确局面数据包直连发给你的 AI 教练解读。
+                    在右上角下拉选择任意模型，点击下方按钮立即流式解读。
                   </div>
                   <button
                     type="button"

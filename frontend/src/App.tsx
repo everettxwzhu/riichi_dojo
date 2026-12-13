@@ -360,7 +360,7 @@ export default function App() {
                 title="配置直连 LLM 教练（DeepSeek / Gemini / OpenAI / Ollama）"
               >
                 <Bot className="w-3.5 h-3.5 text-amber-300" />
-                <span>{llmConfigured ? `LLM · ${llmModelName}` : '配置 LLM 教练'}</span>
+                <span>{llmConfigured ? (llmModelName ? `LLM · ${llmModelName}` : 'LLM 已连') : '配置 LLM 教练'}</span>
                 {llmConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
               </button>
 
@@ -457,7 +457,7 @@ export default function App() {
                 title="配置直连 LLM 教练（DeepSeek / Gemini / OpenAI / Ollama）"
               >
                 <Bot className="w-3.5 h-3.5 text-amber-300" />
-                <span>{llmConfigured ? `LLM · ${llmModelName}` : '配置 LLM 教练'}</span>
+                <span>{llmConfigured ? (llmModelName ? `LLM · ${llmModelName}` : 'LLM 已连') : '配置 LLM 教练'}</span>
                 {llmConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
               </button>
               <button

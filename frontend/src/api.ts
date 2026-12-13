@@ -199,18 +199,30 @@ export const api = {
   saveLlmSettings: (payload: {
     provider: string;
     base_url: string;
-    model: string;
+    model?: string;
     api_key?: string;
     clear_api_key?: boolean;
     temperature?: number;
+    cached_models?: string[];
   }) =>
     jsonFetch<LlmSettingsPublic>('/api/llm/settings', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  testLlmSettings: () =>
+  fetchLlmModels: (payload?: { provider?: string; base_url?: string; api_key?: string }) =>
+    jsonFetch<{ ok: boolean; models: string[]; error?: string }>('/api/llm/models', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  setActiveLlmModel: (model: string) =>
+    jsonFetch<LlmSettingsPublic>('/api/llm/model', {
+      method: 'PATCH',
+      body: JSON.stringify({ model }),
+    }),
+  testLlmSettings: (model?: string) =>
     jsonFetch<{ ok: boolean; model?: string; reply?: string; error?: string }>('/api/llm/test', {
       method: 'POST',
+      body: JSON.stringify(model ? { model } : {}),
     }),
   answerNanikiru: (problemId: string, actionKey: string) =>
     jsonFetch<NanikiruGrade>(`/api/training/nanikiru/${encodeURIComponent(problemId)}/answer`, {

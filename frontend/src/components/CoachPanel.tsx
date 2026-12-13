@@ -7,6 +7,7 @@ import {
   History,
   Loader2,
   MessageSquareText,
+  RefreshCw,
   Settings,
   Sparkles,
   Square,
@@ -61,7 +62,44 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   const [inlineStepId, setInlineStepId] = useState<number>(-1);
   const [inlineStreaming, setInlineStreaming] = useState(false);
   const [inlineError, setInlineError] = useState('');
+  const [coachModels, setCoachModels] = useState<string[]>([]);
+  const [selectedModel, setSelectedModel] = useState(llmModelName);
+  const [fetchingModels, setFetchingModels] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!llmConfigured) return;
+    api
+      .getLlmSettings()
+      .then(async (s) => {
+        const cached = s.cached_models || [];
+        if (cached.length > 0) {
+          setCoachModels(cached);
+          setSelectedModel(s.model || cached[0]);
+        } else {
+          setSelectedModel(s.model || '');
+          const fetched = await api.fetchLlmModels().catch(() => ({ ok: false, models: [] as string[] }));
+          if (fetched.ok && fetched.models.length > 0) {
+            setCoachModels(fetched.models);
+            setSelectedModel((cur) => cur || fetched.models[0]);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [llmConfigured, llmModelName]);
+
+  const handleRefreshCoachModels = async () => {
+    setFetchingModels(true);
+    try {
+      const res = await api.fetchLlmModels();
+      if (res.ok && res.models.length > 0) {
+        setCoachModels(res.models);
+        setSelectedModel((cur) => (cur && res.models.includes(cur) ? cur : res.models[0]));
+      }
+    } finally {
+      setFetchingModels(false);
+    }
+  };
 
   // Clear inline explanation automatically when game advances to a new turn
   useEffect(() => {
@@ -96,7 +134,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       const resp = await fetch('/api/llm/explain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rdmp_prompt: pkt.prompt_markdown }),
+        body: JSON.stringify({ rdmp_prompt: pkt.prompt_markdown, model: selectedModel || undefined }),
         signal: ctrl.signal,
       });
       if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
@@ -353,8 +391,39 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         )}
       </div>
 
-      {/* Footer: Inline Direct LLM Explain + Modal Follow-up + Save & Review */}
+      {/* Footer: Dynamic Model Picker + Inline Direct LLM Explain + Modal Follow-up + Save & Review */}
       <div className="p-3 border-t border-white/10 bg-black/25 space-y-2">
+        {llmConfigured && (
+          <div className="flex items-center gap-1">
+            <select
+              value={selectedModel}
+              onChange={(e) => {
+                setSelectedModel(e.target.value);
+                api.setActiveLlmModel(e.target.value).catch(() => {});
+              }}
+              className="flex-1 min-w-0 bg-[#182521] border border-white/15 rounded-lg px-2 py-1 text-[11px] font-mono text-stone-100"
+              title="随时切换实时解读使用的大模型"
+            >
+              {coachModels.length === 0 && (
+                <option value={selectedModel}>{selectedModel || '点击右侧拉取模型'}</option>
+              )}
+              {coachModels.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={fetchingModels}
+              onClick={handleRefreshCoachModels}
+              title="重新拉取模型列表"
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-stone-300 cursor-pointer disabled:opacity-40"
+            >
+              <RefreshCw className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-3 gap-1.5">
           {inlineStreaming ? (
             <button

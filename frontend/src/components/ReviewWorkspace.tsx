@@ -104,8 +104,10 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   const [exportingLlm, setExportingLlm] = useState(false);
   const [takingOver, setTakingOver] = useState(false);
 
-  // Direct inline streaming LLM coach (per-hand + whole-match summary)
   const [llmSettings, setLlmSettings] = useState<LlmSettingsPublic | null>(null);
+  const [selectedLlmModel, setSelectedLlmModel] = useState<string>('');
+  const [llmModels, setLlmModels] = useState<string[]>([]);
+  const [fetchingLlmModels, setFetchingLlmModels] = useState(false);
   const [showLlmSettings, setShowLlmSettings] = useState(false);
   const [inlineHandText, setInlineHandText] = useState<Record<string, string>>({});
   const [inlineHandStreamingKey, setInlineHandStreamingKey] = useState<string | null>(null);
@@ -117,13 +119,45 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   const [summaryError, setSummaryError] = useState('');
   const summaryAbortRef = useRef<AbortController | null>(null);
 
+  const syncLlmState = useCallback(async (s: LlmSettingsPublic) => {
+    setLlmSettings(s);
+    const cached = s.cached_models || [];
+    if (cached.length > 0) {
+      setLlmModels(cached);
+      setSelectedLlmModel(s.model || cached[0]);
+    } else if (s.configured) {
+      setSelectedLlmModel(s.model || '');
+      const fetched = await api.fetchLlmModels().catch(() => ({ ok: false, models: [] as string[] }));
+      if (fetched.ok && fetched.models.length > 0) {
+        setLlmModels(fetched.models);
+        setSelectedLlmModel((cur) => cur || fetched.models[0]);
+      }
+    } else {
+      setLlmModels([]);
+      setSelectedLlmModel(s.model || '');
+    }
+  }, []);
+
+  const handleRefreshReviewModels = async () => {
+    setFetchingLlmModels(true);
+    try {
+      const res = await api.fetchLlmModels();
+      if (res.ok && res.models.length > 0) {
+        setLlmModels(res.models);
+        setSelectedLlmModel((cur) => (cur && res.models.includes(cur) ? cur : res.models[0]));
+      }
+    } finally {
+      setFetchingLlmModels(false);
+    }
+  };
+
   useEffect(() => {
-    api.getLlmSettings().then(setLlmSettings).catch(() => {});
+    api.getLlmSettings().then(syncLlmState).catch(() => {});
     return () => {
       inlineHandAbortRef.current?.abort();
       summaryAbortRef.current?.abort();
     };
-  }, []);
+  }, [syncLlmState]);
 
   const refreshReplays = useCallback(async (pickId?: string) => {
     const list = await api.listReplays();
@@ -359,7 +393,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       });
       await streamSseInto(
         '/api/llm/explain',
-        { rdmp_prompt: pkt.prompt_markdown },
+        { rdmp_prompt: pkt.prompt_markdown, model: selectedLlmModel || undefined },
         ctrl,
         (chunk) => setInlineHandText((prev) => ({ ...prev, [key]: (prev[key] || '') + chunk })),
         (err) => setInlineHandError(err),
@@ -388,7 +422,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     try {
       await streamSseInto(
         `/api/replays/${encodeURIComponent(selectedId)}/llm-summary`,
-        { report, player_id: report.player_id },
+        { report, player_id: report.player_id, model: selectedLlmModel || undefined },
         ctrl,
         (chunk) => setSummaryText((prev) => prev + chunk),
         (err) => setSummaryError(err),
@@ -1123,6 +1157,39 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                     </button>
                   )}
                 </div>
+                {llmSettings?.configured && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={selectedLlmModel}
+                      onChange={(e) => {
+                        setSelectedLlmModel(e.target.value);
+                        api.setActiveLlmModel(e.target.value).catch(() => {});
+                      }}
+                      className="flex-1 min-w-0 bg-[#182521] border border-white/15 rounded-lg px-2 py-1 text-[11px] font-mono text-stone-100"
+                      title="随时切换用于复盘解读的大模型"
+                    >
+                      {llmModels.length === 0 && (
+                        <option value={selectedLlmModel}>
+                          {selectedLlmModel || '点击右侧拉取模型列表'}
+                        </option>
+                      )}
+                      {llmModels.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={fetchingLlmModels}
+                      onClick={handleRefreshReviewModels}
+                      className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-stone-300 shrink-0 cursor-pointer disabled:opacity-40"
+                      title="从接口重新拉取模型列表"
+                    >
+                      {fetchingLlmModels ? '拉取中…' : '刷新模型'}
+                    </button>
+                  </div>
+                )}
                 {summaryError && (
                   <div className="text-[11px] text-red-300 bg-red-950/50 border border-red-500/40 rounded px-2 py-1">
                     {summaryError}
@@ -1253,7 +1320,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                   {(inlineHandText[inlineHandKey] || inlineHandStreamingKey === inlineHandKey || inlineHandError) && (
                     <div className="bg-black/40 border border-amber-500/35 rounded-lg p-2.5 space-y-1.5">
                       <div className="flex items-center justify-between text-[10px] text-amber-300 font-bold">
-                        <span>AI 教练本手解读（{llmSettings?.model || 'LLM'}）</span>
+                        <span>AI 教练本手解读（{selectedLlmModel || llmSettings?.model || 'LLM'}）</span>
                         <button
                           type="button"
                           onClick={() => handleExportLlm()}
@@ -1432,14 +1499,14 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           onClose={() => {
             setLlmPacket(null);
             setLlmDivergenceCtx(undefined);
-            api.getLlmSettings().then(setLlmSettings).catch(() => {});
+            api.getLlmSettings().then(syncLlmState).catch(() => {});
           }}
         />
       )}
       {showLlmSettings && (
         <LlmSettingsModal
           onClose={() => setShowLlmSettings(false)}
-          onSaved={(s) => setLlmSettings(s)}
+          onSaved={(s) => syncLlmState(s)}
         />
       )}
     </div>

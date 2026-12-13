@@ -30,8 +30,10 @@ from backend.external_sync import (
 from backend.game_manager import GameManager, mask_event_for_player
 from backend.llm_client import (
     MATCH_SUMMARY_SYSTEM_PROMPT,
+    fetch_llm_models,
     get_public_llm_settings,
     save_llm_settings,
+    set_active_llm_model,
     stream_llm_explanation,
     test_llm_connection,
 )
@@ -423,6 +425,7 @@ class ReplaySummaryLlmRequest(BaseModel):
     report: dict[str, Any]
     player_id: int = 0
     extra_question: Optional[str] = None
+    model: Optional[str] = None
 
 
 @app.post("/api/replays/{replay_id}/llm-summary")
@@ -509,6 +512,7 @@ async def stream_replay_llm_summary(replay_id: str, req: ReplaySummaryLlmRequest
             rdmp_prompt=summary_prompt,
             extra_question=req.extra_question,
             system_prompt=MATCH_SUMMARY_SYSTEM_PROMPT,
+            model_override=req.model,
         ),
         media_type="text/event-stream",
         headers={
@@ -665,10 +669,11 @@ async def get_llm_settings_api() -> dict[str, Any]:
 class LlmSettingsUpdateRequest(BaseModel):
     provider: str = "deepseek"
     base_url: str
-    model: str
+    model: str = ""
     api_key: Optional[str] = None
     clear_api_key: bool = False
     temperature: float = 0.35
+    cached_models: Optional[list[str]] = None
 
 
 @app.post("/api/llm/settings")
@@ -680,18 +685,48 @@ async def update_llm_settings_api(req: LlmSettingsUpdateRequest) -> dict[str, An
         api_key=req.api_key,
         clear_api_key=req.clear_api_key,
         temperature=req.temperature,
+        cached_models=req.cached_models,
     )
 
 
+class LlmModelsFetchRequest(BaseModel):
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+@app.post("/api/llm/models")
+async def fetch_llm_models_api(req: LlmModelsFetchRequest) -> dict[str, Any]:
+    return await fetch_llm_models(
+        base_url=req.base_url,
+        api_key=req.api_key,
+        provider=req.provider,
+    )
+
+
+class LlmActiveModelRequest(BaseModel):
+    model: str
+
+
+@app.patch("/api/llm/model")
+async def set_active_llm_model_api(req: LlmActiveModelRequest) -> dict[str, Any]:
+    return set_active_llm_model(req.model)
+
+
+class LlmTestRequest(BaseModel):
+    model: Optional[str] = None
+
+
 @app.post("/api/llm/test")
-async def test_llm_settings_api() -> dict[str, Any]:
-    return await test_llm_connection()
+async def test_llm_settings_api(req: Optional[LlmTestRequest] = None) -> dict[str, Any]:
+    return await test_llm_connection(model_override=req.model if req else None)
 
 
 class LlmExplainRequest(BaseModel):
     rdmp_prompt: str
     extra_question: Optional[str] = None
     divergence_context: Optional[str] = None
+    model: Optional[str] = None
 
 
 @app.post("/api/llm/explain")
@@ -701,6 +736,7 @@ async def explain_with_llm(req: LlmExplainRequest) -> StreamingResponse:
             rdmp_prompt=req.rdmp_prompt,
             extra_question=req.extra_question,
             divergence_context=req.divergence_context,
+            model_override=req.model,
         ),
         media_type="text/event-stream",
         headers={
