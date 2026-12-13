@@ -66,10 +66,10 @@ export const api = {
   discardResumableGame: () =>
     jsonFetch<{ ok: boolean }>('/api/games/resumable', { method: 'DELETE' }),
 
-  sendAction: (gameId: string, actionIndex: number) =>
+  sendAction: (gameId: string, actionIndex: number, stepId?: number) =>
     jsonFetch<TableState>(`/api/games/${gameId}/action`, {
       method: 'POST',
-      body: JSON.stringify({ action_index: actionIndex }),
+      body: JSON.stringify(stepId !== undefined ? { action_index: actionIndex, step_id: stepId } : { action_index: actionIndex }),
     }),
 
   nextRound: (gameId: string) =>

@@ -414,6 +414,10 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
     return map;
   }, [legalActions]);
 
+  useEffect(() => {
+    setSubMenuType(null);
+  }, [legalActions]);
+
   const canDiscard = discardActionByTid.size > 0;
 
   const callGroups = useMemo(() => {

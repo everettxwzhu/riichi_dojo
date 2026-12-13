@@ -388,19 +388,17 @@ class GameSession:
                         "balanced", player_id=seat, game_mode=self._ai_game_mode, akadora=self._akadora
                     )
 
-        # Coach engine
+        # Coach engine (lazily created & evaluated under _coach_lock, never blocking gameplay _lock!)
         self.coach_engine_id = config.coach_engine
         self.coach_mode = config.coach_mode
         self.coach: Optional[BaseSeatEngine] = None
+        self._active_coach_engine_id: Optional[str] = None
         self.coach_cursor = 0
         self.current_coach_advice: Optional[CoachAdvice] = None
         self._coach_cache: dict[tuple[int, str], CoachAdvice] = {}
-        if config.human_seat >= 0 and self.coach_engine_id:
-            try:
-                self.coach = create_seat_engine(self.coach_engine_id, player_id=config.human_seat, game_mode=self._ai_game_mode)
-            except Exception:
-                self.coach_engine_id = "balanced"
-                self.coach = create_seat_engine("balanced", player_id=config.human_seat, game_mode=self._ai_game_mode)
+        self._coach_gen = 0
+        self._coach_lock = asyncio.Lock()
+        self._coach_task: Optional[asyncio.Task[Any]] = None
 
         # River / discard tracking from mjai_log (captures tsumogiri, riichi, called flags accurately)
         self.rivers: list[list[DiscardItem]] = [[], [], [], []]
@@ -823,6 +821,10 @@ class GameSession:
             await self._broadcast()
         self._ensure_driver_running()
 
+    def detach_ws(self, send_fn: Callable[[dict[str, Any]], Coroutine[Any, Any, None]]) -> None:
+        if self._ws_send is send_fn:
+            self._ws_send = None
+
     def _ensure_driver_running(self) -> None:
         if self._loop_task is None or self._loop_task.done():
             self._loop_task = asyncio.create_task(self._advance_until_human())
@@ -906,89 +908,265 @@ class GameSession:
             chosen_actions[pid] = await self._get_ai_action_for_step(pid, obs)
         return chosen_actions
 
-    async def _compute_coach_advice(self, force: bool = False) -> Optional[CoachAdvice]:
-        human_seat = self.config.human_seat
-        if human_seat < 0 or self.status != "playing":
-            return None
-        human_obs = self.obs_dict.get(human_seat)
-        if human_obs is None or self.coach is None:
-            return None
-        if not force and self.coach_mode != "live":
-            return None
+    def _slice_events_for_fresh_coach(self, log: list[dict[str, Any]], engine_id: str) -> list[dict[str, Any]]:
+        """Avoid replaying earlier completed kyokus into Monte-Carlo engines (Akochan) when coach starts mid-match."""
+        if engine_id.startswith("akochan"):
+            last_sk: Optional[int] = None
+            for i in range(len(log) - 1, -1, -1):
+                if log[i].get("type") == "start_kyoku":
+                    last_sk = i
+                    break
+            if last_sk is not None and last_sk > 1:
+                return [{"type": "start_game"}, *log[last_sk:]]
+        return list(log)
 
-        # Fix #1: Return exact cached advice if this (step_id, engine_id) was already computed!
-        cache_key = (self.step_id, self.coach.engine_id)
-        if cache_key in self._coach_cache:
-            cached = self._coach_cache[cache_key]
-            self.current_coach_advice = cached
-            return cached
-
-        log = self._mjai_log
-        new_evs = [mask_event_for_player(ev, human_seat, strip_aka=(not self._akadora)) for ev in log[self.coach_cursor :]]
-        self.coach_cursor = len(log)
-
-        used_engine_id = self.coach.engine_id
-        used_engine_name = self.coach.name
-        decision: Optional[EngineDecision] = None
-
-        try:
-            if new_evs:
-                decision = await self.coach.feed_events(new_evs, need_action=True, obs=human_obs)
-            else:
-                # Re-sync from start of match cleanly if cursor was already at end (never silently swap engines!)
+    async def _ensure_coach_engine(self, engine_id: str, human_seat: int) -> Optional[BaseSeatEngine]:
+        """Create or swap coach engine lazily. Caller MUST hold self._coach_lock and MUST NOT hold self._lock."""
+        if self.coach is not None and self._active_coach_engine_id == engine_id:
+            return self.coach
+        if self.coach is not None:
+            try:
                 await self.coach.close()
-                self.coach = create_seat_engine(self.coach_engine_id, player_id=human_seat, game_mode=self._ai_game_mode)
-                full_evs = [mask_event_for_player(ev, human_seat, strip_aka=(not self._akadora)) for ev in log]
-                decision = await self.coach.feed_events(full_evs, need_action=True, obs=human_obs)
-                used_engine_id = self.coach.engine_id
-                used_engine_name = self.coach.name
-        except Exception:
-            decision = None
+            except Exception:
+                pass
+            self.coach = None
+            self._active_coach_engine_id = None
+            self.coach_cursor = 0
 
-        if decision is None or not decision.candidates:
-            # Explicit fallback — NEVER mislabel builtin advice under Mortal/Akochan's name!
-            fb = create_seat_engine("balanced", player_id=human_seat, game_mode=self._ai_game_mode)
-            decision = await fb.feed_events([], need_action=True, obs=human_obs)
-            used_engine_id = "balanced"
-            used_engine_name = f"{self.coach.name}（此局面由内置兜底）"
+        def _build() -> tuple[str, BaseSeatEngine]:
+            try:
+                eng = create_seat_engine(
+                    engine_id,
+                    player_id=human_seat,
+                    game_mode=self._ai_game_mode,
+                    akadora=self._akadora,
+                )
+                return engine_id, eng
+            except Exception:
+                eng = create_seat_engine(
+                    "balanced",
+                    player_id=human_seat,
+                    game_mode=self._ai_game_mode,
+                    akadora=self._akadora,
+                )
+                return "balanced", eng
 
-        if decision is None:
+        actual_id, eng = await asyncio.to_thread(_build)
+        self.coach = eng
+        self._active_coach_engine_id = actual_id
+        self.coach_cursor = 0
+        return eng
+
+    async def _compute_coach_advice(self, force: bool = False) -> Optional[CoachAdvice]:
+        """Compute coach advice WITHOUT holding self._lock during engine load/inference,
+        so human actions (碰/吃/杠/立直/过/打牌) are never blocked by AI Coach computation.
+        """
+        if self._closed:
             return None
 
-        my_hand = list(self.env.hands[human_seat])
-        sh = int(riichi_engine.calculate_shanten(my_hand)) if len(my_hand) % 3 == 1 else 0
-        if len(my_hand) % 3 == 2:
-            sh = min(int(riichi_engine.calculate_shanten(my_hand[:i] + my_hand[i + 1 :])) for i in range(len(my_hand)))
+        async with self._coach_lock:
+            async with self._lock:
+                human_seat = self.config.human_seat
+                if self._closed or human_seat < 0 or self.status != "playing":
+                    return None
+                if self._pending_ai_override is not None:
+                    return None
+                human_obs = self.obs_dict.get(human_seat)
+                if human_obs is None or not self.coach_engine_id:
+                    return None
+                if not force and self.coach_mode != "live":
+                    return None
 
-        best_cand = decision.candidates[0] if decision.candidates else None
-        advice = CoachAdvice(
-            engine_id=used_engine_id,
-            engine_name=used_engine_name,
-            step_id=self.step_id,
-            best_action_key=best_cand.action_key if best_cand else normalize_mjai_key(decision.action_mjai),
-            best_label=best_cand.label if best_cand else format_mjai_action_label(decision.action_mjai),
-            candidates=decision.candidates,
-            shanten=sh,
-            note=decision.note,
-            elapsed_ms=decision.elapsed_ms,
-        )
-        self.current_coach_advice = advice
-        self._coach_cache[cache_key] = advice
-        return advice
+                snap_step = self.step_id
+                snap_engine_id = self.coach_engine_id
+                snap_gen = self._coach_gen
+                cache_key = (snap_step, snap_engine_id)
+                if cache_key in self._coach_cache:
+                    cached = self._coach_cache[cache_key]
+                    self.current_coach_advice = cached
+                    return cached
+
+                snap_log = list(self._mjai_log)
+                snap_hand = list(self.env.hands[human_seat])
+                strip_aka = not self._akadora
+
+            coach = await self._ensure_coach_engine(snap_engine_id, human_seat)
+            if coach is None:
+                return None
+
+            used_engine_id = coach.engine_id
+            used_engine_name = coach.name
+            decision: Optional[EngineDecision] = None
+
+            if self.coach_cursor == 0:
+                slice_raw = self._slice_events_for_fresh_coach(snap_log, used_engine_id)
+                feed_evs = [mask_event_for_player(ev, human_seat, strip_aka=strip_aka) for ev in slice_raw]
+            elif self.coach_cursor < len(snap_log):
+                feed_evs = [
+                    mask_event_for_player(ev, human_seat, strip_aka=strip_aka)
+                    for ev in snap_log[self.coach_cursor :]
+                ]
+            else:
+                feed_evs = []
+
+            try:
+                if feed_evs:
+                    decision = await coach.feed_events(feed_evs, need_action=True, obs=human_obs)
+                    self.coach_cursor = len(snap_log)
+                else:
+                    # Re-sync cleanly if cursor was already at end (never silently swap engines!)
+                    await coach.close()
+                    self.coach = None
+                    self._active_coach_engine_id = None
+                    self.coach_cursor = 0
+                    coach = await self._ensure_coach_engine(snap_engine_id, human_seat)
+                    if coach is not None:
+                        slice_raw = self._slice_events_for_fresh_coach(snap_log, coach.engine_id)
+                        full_evs = [mask_event_for_player(ev, human_seat, strip_aka=strip_aka) for ev in slice_raw]
+                        decision = await coach.feed_events(full_evs, need_action=True, obs=human_obs)
+                        self.coach_cursor = len(snap_log)
+                        used_engine_id = coach.engine_id
+                        used_engine_name = coach.name
+            except asyncio.CancelledError:
+                if self.coach is not None:
+                    try:
+                        await self.coach.close()
+                    except Exception:
+                        pass
+                    self.coach = None
+                    self._active_coach_engine_id = None
+                    self.coach_cursor = 0
+                raise
+            except Exception:
+                if self.coach is not None:
+                    try:
+                        await self.coach.close()
+                    except Exception:
+                        pass
+                    self.coach = None
+                    self._active_coach_engine_id = None
+                    self.coach_cursor = 0
+                decision = None
+
+            if decision is None or not decision.candidates:
+                # Explicit fallback — NEVER mislabel builtin advice under Mortal/Akochan's name!
+                fb = create_seat_engine(
+                    "balanced",
+                    player_id=human_seat,
+                    game_mode=self._ai_game_mode,
+                    akadora=self._akadora,
+                )
+                decision = await fb.feed_events([], need_action=True, obs=human_obs)
+                used_engine_id = "balanced"
+                used_engine_name = f"{used_engine_name}（此局面由内置兜底）"
+
+            if decision is None:
+                return None
+
+            sh = int(riichi_engine.calculate_shanten(snap_hand)) if len(snap_hand) % 3 == 1 else 0
+            if len(snap_hand) % 3 == 2:
+                sh = min(
+                    int(riichi_engine.calculate_shanten(snap_hand[:i] + snap_hand[i + 1 :]))
+                    for i in range(len(snap_hand))
+                )
+
+            best_cand = decision.candidates[0] if decision.candidates else None
+            advice = CoachAdvice(
+                engine_id=used_engine_id,
+                engine_name=used_engine_name,
+                step_id=snap_step,
+                best_action_key=best_cand.action_key if best_cand else normalize_mjai_key(decision.action_mjai),
+                best_label=best_cand.label if best_cand else format_mjai_action_label(decision.action_mjai),
+                candidates=decision.candidates,
+                shanten=sh,
+                note=decision.note,
+                elapsed_ms=decision.elapsed_ms,
+            )
+
+            async with self._lock:
+                if self._closed or self.step_id != snap_step or self._coach_gen != snap_gen:
+                    return None
+                if self.status != "playing":
+                    return None
+                self._coach_cache[(snap_step, snap_engine_id)] = advice
+                self._coach_cache[(snap_step, used_engine_id)] = advice
+                if self.coach_mode == "live" or force:
+                    self.current_coach_advice = advice
+                return advice
+
+    def _schedule_coach_advice(self, *, cancel_existing: bool = False) -> None:
+        if self._closed or self.config.human_seat < 0 or self.coach_mode != "live":
+            return
+        if cancel_existing and self._coach_task is not None and not self._coach_task.done():
+            self._coach_task.cancel()
+            self._coach_task = None
+        if self._coach_task is not None and not self._coach_task.done():
+            return
+        self._coach_task = asyncio.create_task(self._run_live_coach_loop())
+
+    async def _run_live_coach_loop(self) -> None:
+        try:
+            for _ in range(8):
+                if self._closed:
+                    return
+                async with self._lock:
+                    human_seat = self.config.human_seat
+                    if (
+                        self.coach_mode != "live"
+                        or self.status != "playing"
+                        or human_seat < 0
+                        or human_seat not in self.obs_dict
+                        or self._pending_ai_override is not None
+                        or self.current_coach_advice is not None
+                    ):
+                        return
+                    target_step = self.step_id
+
+                advice = await self._compute_coach_advice(force=False)
+                async with self._lock:
+                    if self._closed:
+                        return
+                    if advice is not None and self.step_id == target_step and self.coach_mode == "live":
+                        await self._broadcast()
+                        return
+                    if (
+                        self.coach_mode == "live"
+                        and self.status == "playing"
+                        and self.config.human_seat in self.obs_dict
+                        and self._pending_ai_override is None
+                        and self.current_coach_advice is None
+                        and self.step_id != target_step
+                    ):
+                        continue
+                    return
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        finally:
+            if self._coach_task is asyncio.current_task():
+                self._coach_task = None
 
     async def peek_coach(self) -> Optional[CoachAdvice]:
-        async with self._lock:
-            advice = await self._compute_coach_advice(force=True)
-            if advice is not None and self._ws_send is not None:
-                await self._ws_send({"type": "coach", "advice": advice.model_dump()})
-            return advice
+        advice = await self._compute_coach_advice(force=True)
+        if advice is not None:
+            async with self._lock:
+                if self._ws_send is not None and not self._closed:
+                    try:
+                        await self._ws_send({"type": "coach", "advice": advice.model_dump()})
+                    except Exception:
+                        pass
+        return advice
 
     async def build_llm_packet(self) -> dict[str, Any]:
         """Export current live decision point in RDMP v1.0 format (auto-evaluates coach if needed)."""
         async with self._lock:
+            need_eval = self.current_coach_advice is None and self.status == "playing"
+        if need_eval:
+            await self._compute_coach_advice(force=True)
+        async with self._lock:
             advice = self.current_coach_advice
-            if advice is None and self.status == "playing":
-                advice = await self._compute_coach_advice(force=True)
             state = self._build_table_state()
             actor_seat = self.config.human_seat if self.config.human_seat >= 0 else state.current_turn
             cands = [c.model_dump() for c in advice.candidates] if advice else []
@@ -1011,36 +1189,41 @@ class GameSession:
             )
 
     async def update_coach_settings(self, engine_id: Optional[str] = None, mode: Optional[str] = None) -> TableState:
+        should_schedule = False
+        cancel_existing = False
         async with self._lock:
             if mode in ("off", "peek", "live"):
                 self.coach_mode = mode
             if engine_id and engine_id != self.coach_engine_id and self.config.human_seat >= 0:
-                if self.coach is not None:
-                    await self.coach.close()
                 self.coach_engine_id = engine_id
-                try:
-                    self.coach = create_seat_engine(
-                        engine_id,
-                        player_id=self.config.human_seat,
-                        game_mode=self._ai_game_mode,
-                        akadora=self._akadora,
-                    )
-                except Exception:
-                    self.coach_engine_id = "balanced"
-                    self.coach = create_seat_engine("balanced", player_id=self.config.human_seat, game_mode=self._ai_game_mode)
-                # Reset cursor so new coach replays current kyoku/game events from scratch cleanly
-                self.coach_cursor = 0
+                self._coach_gen += 1
                 self.current_coach_advice = None
+                cancel_existing = True
 
-            if (
+            if self.coach_mode == "off":
+                cancel_existing = True
+                if self._coach_task is not None and not self._coach_task.done():
+                    self._coach_task.cancel()
+                    self._coach_task = None
+            elif (
                 self.coach_mode == "live"
                 and self.status == "playing"
                 and self.config.human_seat in self.obs_dict
                 and self._pending_ai_override is None
             ):
-                await self._compute_coach_advice(force=True)
+                cache_key = (self.step_id, self.coach_engine_id)
+                if cache_key in self._coach_cache:
+                    self.current_coach_advice = self._coach_cache[cache_key]
+                else:
+                    self.current_coach_advice = None
+                    should_schedule = True
+
+            state = self._build_table_state()
             await self._broadcast()
-            return self._build_table_state()
+
+        if should_schedule:
+            self._schedule_coach_advice(cancel_existing=cancel_existing)
+        return state
 
     async def update_tenhou_toggles(self, toggles: dict[str, bool]) -> TableState:
         async with self._lock:
@@ -1571,17 +1754,24 @@ class GameSession:
         self._ensure_driver_running()
         return self._build_table_state()
 
-    async def submit_human_action(self, action_index: int) -> TableState:
+    async def submit_human_action(self, action_index: int, expected_step_id: Optional[int] = None) -> TableState:
         async with self._lock:
             if self.status != "playing" or self._pending_ai_override is not None:
+                await self._broadcast()
                 return self._build_table_state()
             human_seat = self.config.human_seat
             if human_seat not in self.obs_dict:
+                await self._broadcast()
+                return self._build_table_state()
+            if expected_step_id is not None and expected_step_id != self.step_id:
+                # Client clicked a stale button from an earlier step; immediately resync UI!
+                await self._broadcast()
                 return self._build_table_state()
 
             human_obs = self.obs_dict[human_seat]
             legal = human_obs.legal_actions()
             if not (0 <= action_index < len(legal)):
+                await self._broadcast()
                 return self._build_table_state()
 
             chosen_actions: dict[int, Any] = {human_seat: legal[action_index]}
@@ -1640,10 +1830,10 @@ class GameSession:
                             chosen_actions[pid] = await self._get_ai_action_for_step(pid, obs)
                         await self._step_env(chosen_actions)
                     else:
-                        # Human's turn to think! Compute live coach advice if enabled.
+                        # Human's turn to think! Schedule live coach advice asynchronously
+                        # so self._lock is released IMMEDIATELY and clicks on 碰/吃/杠/过/打牌 never block.
                         if self.coach_mode == "live" and self.current_coach_advice is None:
-                            await self._compute_coach_advice(force=False)
-                            await self._broadcast()
+                            self._schedule_coach_advice()
                         return
                 else:
                     # Pure AI turn(s): compute first, then sleep ONLY remaining metronome beat!
@@ -1667,11 +1857,21 @@ class GameSession:
         self._closed = True
         if self._loop_task and not self._loop_task.done():
             self._loop_task.cancel()
+        if self._coach_task and not self._coach_task.done():
+            task = self._coach_task
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
         for eng in self.seat_engines:
             if eng is not None:
                 await eng.close()
-        if self.coach is not None:
-            await self.coach.close()
+        async with self._coach_lock:
+            if self.coach is not None:
+                await self.coach.close()
+                self.coach = None
+                self._active_coach_engine_id = None
 
 
 def _reconstruct_takeover_env(

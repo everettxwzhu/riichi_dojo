@@ -583,15 +583,19 @@ async def simulate_real_model_npc_table(
     obs_dict = env.reset()
 
     ai_mode = "4p-red-half" if mode == "4p-red-half" else "4p-red-east"
-    seat_engines = []
-    for seat, pid in enumerate(table_player_ids):
-        eid = roster_by_id[pid]["engine_id"]
-        try:
-            eng = create_seat_engine(eid, player_id=seat, game_mode=ai_mode, akadora=akadora, fast_base=True)
-        except Exception:
-            # Fallback to default installed mortal if a specific model fails
-            eng = create_seat_engine("mortal", player_id=seat, game_mode=ai_mode, akadora=akadora, fast_base=True)
-        seat_engines.append(eng)
+    def _build_npc_engines() -> list[Any]:
+        built = []
+        for seat, pid in enumerate(table_player_ids):
+            eid = roster_by_id[pid]["engine_id"]
+            try:
+                eng = create_seat_engine(eid, player_id=seat, game_mode=ai_mode, akadora=akadora, fast_base=True)
+            except Exception:
+                # Fallback to default installed mortal if a specific model fails
+                eng = create_seat_engine("mortal", player_id=seat, game_mode=ai_mode, akadora=akadora, fast_base=True)
+            built.append(eng)
+        return built
+
+    seat_engines = await asyncio.to_thread(_build_npc_engines)
 
     cursors = [0, 0, 0, 0]
     full_log: list[dict[str, Any]] = []

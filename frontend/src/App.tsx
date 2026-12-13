@@ -86,6 +86,28 @@ export default function App() {
     };
   }, [loadEngines]);
 
+  useEffect(() => {
+    setPeekedAdvice(null);
+  }, [gameState?.game_id, gameState?.step_id]);
+
+  const applyGameState = useCallback((next: TableState) => {
+    setGameState((prev) => {
+      if (!prev || prev.game_id !== next.game_id) return next;
+      if (next.step_id < prev.step_id) return prev;
+      if (
+        next.step_id === prev.step_id &&
+        next.status === prev.status &&
+        next.coach_mode === prev.coach_mode &&
+        next.coach_engine === prev.coach_engine &&
+        !next.coach_advice &&
+        prev.coach_advice
+      ) {
+        return { ...next, coach_advice: prev.coach_advice };
+      }
+      return next;
+    });
+  }, []);
+
   const connectGameWs = useCallback((gameId: string) => {
     if (wsRef.current) {
       wsRef.current.close();
@@ -98,8 +120,7 @@ export default function App() {
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === 'state') {
-          setGameState(msg.state);
-          setPeekedAdvice(null);
+          applyGameState(msg.state as TableState);
         } else if (msg.type === 'coach') {
           setPeekedAdvice(msg.advice);
           setPeeking(false);
@@ -108,10 +129,17 @@ export default function App() {
         // ignore malformed frames
       }
     };
-    ws.onerror = () => {
-      setErrorMsg('WebSocket 连接中断，请返回大厅重新开局');
+    ws.onclose = () => {
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
     };
-  }, []);
+    ws.onerror = () => {
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
+    };
+  }, [applyGameState]);
 
   const handleStartMatch = useCallback(
     async ({ config, showHelpers: helpers, showCoachDrawer: drawer }: StartMatchOptions) => {
@@ -306,17 +334,26 @@ export default function App() {
 
   const sendWs = (payload: Record<string, unknown>) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(payload));
-      return true;
+      try {
+        wsRef.current.send(JSON.stringify(payload));
+        return true;
+      } catch {
+        wsRef.current = null;
+        return false;
+      }
     }
     return false;
   };
 
   const handleAction = async (actionIndex: number) => {
     if (!gameState) return;
-    if (!sendWs({ type: 'action', action_index: actionIndex })) {
-      const st = await api.sendAction(gameState.game_id, actionIndex);
-      setGameState(st);
+    if (!sendWs({ type: 'action', action_index: actionIndex, step_id: gameState.step_id })) {
+      try {
+        const st = await api.sendAction(gameState.game_id, actionIndex, gameState.step_id);
+        applyGameState(st);
+      } catch (e) {
+        setErrorMsg(`提交操作失败：${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   };
 
@@ -324,7 +361,7 @@ export default function App() {
     if (!gameState) return;
     if (!sendWs({ type: 'next_round' })) {
       const st = await api.nextRound(gameState.game_id);
-      setGameState(st);
+      applyGameState(st);
     }
   };
 
@@ -342,14 +379,14 @@ export default function App() {
   const handleChangeCoachEngine = async (engineId: string) => {
     if (!gameState) return;
     const st = await api.updateCoachSettings(gameState.game_id, { engine_id: engineId });
-    setGameState(st);
+    applyGameState(st);
     setPeekedAdvice(null);
   };
 
   const handleChangeCoachMode = async (mode: 'off' | 'peek' | 'live') => {
     if (!gameState) return;
     const st = await api.updateCoachSettings(gameState.game_id, { mode });
-    setGameState(st);
+    applyGameState(st);
     if (mode !== 'peek') setPeekedAdvice(null);
   };
 
@@ -363,14 +400,14 @@ export default function App() {
           : gameState.coach_mode
         : 'off';
       const st = await api.updateCoachSettings(gameState.game_id, { mode: targetMode });
-      setGameState(st);
+      applyGameState(st);
     }
   };
 
   const handleToggle = async (key: keyof TenhouToggles, value: boolean) => {
     if (!gameState) return;
     const st = await api.updateToggles(gameState.game_id, { [key]: value });
-    setGameState(st);
+    applyGameState(st);
   };
 
   const handleSaveAndReview = async () => {

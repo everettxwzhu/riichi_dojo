@@ -168,6 +168,7 @@ async def get_game(game_id: str) -> dict[str, Any]:
 
 class ActionRequest(BaseModel):
     action_index: int
+    step_id: Optional[int] = None
 
 
 @app.post("/api/games/{game_id}/action")
@@ -175,7 +176,7 @@ async def post_action(game_id: str, req: ActionRequest) -> dict[str, Any]:
     session = game_manager.get(game_id)
     if session is None:
         raise HTTPException(status_code=404, detail="对局不存在")
-    state = await session.submit_human_action(req.action_index)
+    state = await session.submit_human_action(req.action_index, expected_step_id=req.step_id)
     return state.model_dump()
 
 
@@ -259,23 +260,34 @@ async def game_ws(websocket: WebSocket, game_id: str) -> None:
     try:
         while True:
             msg = await websocket.receive_json()
-            mtype = msg.get("type")
-            if mtype == "action":
-                await session.submit_human_action(int(msg["action_index"]))
-            elif mtype == "next_round":
-                await session.continue_next_round()
-            elif mtype == "coach_peek":
-                await session.peek_coach()
-            elif mtype == "coach_settings":
-                await session.update_coach_settings(engine_id=msg.get("engine_id"), mode=msg.get("mode"))
-            elif mtype == "toggles":
-                await session.update_tenhou_toggles(msg.get("toggles") or {})
-            elif mtype == "ping":
-                await websocket.send_json({"type": "pong"})
+            try:
+                mtype = msg.get("type")
+                if mtype == "action":
+                    raw_step = msg.get("step_id")
+                    expected_step = int(raw_step) if raw_step is not None else None
+                    await session.submit_human_action(int(msg["action_index"]), expected_step_id=expected_step)
+                elif mtype == "next_round":
+                    await session.continue_next_round()
+                elif mtype == "coach_peek":
+                    await session.peek_coach()
+                elif mtype == "coach_settings":
+                    await session.update_coach_settings(engine_id=msg.get("engine_id"), mode=msg.get("mode"))
+                elif mtype == "toggles":
+                    await session.update_tenhou_toggles(msg.get("toggles") or {})
+                elif mtype == "ping":
+                    await websocket.send_json({"type": "pong"})
+            except WebSocketDisconnect:
+                raise
+            except Exception:
+                import traceback
+                traceback.print_exc()
     except WebSocketDisconnect:
         pass
     except Exception:
-        pass
+        import traceback
+        traceback.print_exc()
+    finally:
+        session.detach_ws(send_json)
 
 
 # === Replay & Post-Game AI Review APIs ===
