@@ -1020,4 +1020,10 @@ if FRONTEND_DIST.exists():
         target = FRONTEND_DIST / full_path
         if full_path and target.exists() and target.is_file():
             return FileResponse(str(target))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(
+            str(FRONTEND_DIST / "index.html"),
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Pragma": "no-cache",
+            },
+        )

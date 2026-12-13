@@ -351,6 +351,21 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => setShowLlmSettings(true)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${
+                  llmConfigured
+                    ? 'bg-emerald-950/60 hover:bg-emerald-900/60 border-emerald-500/45 text-emerald-100'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
+                }`}
+                title="配置直连 LLM 教练（DeepSeek / Gemini / OpenAI / Ollama）"
+              >
+                <Bot className="w-3.5 h-3.5 text-amber-300" />
+                <span>{llmConfigured ? `LLM · ${llmModelName}` : '配置 LLM 教练'}</span>
+                {llmConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+              </button>
+
+              <button
+                type="button"
                 disabled={!gameState}
                 onClick={handleSaveAndReview}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 hover:text-white cursor-pointer"
@@ -534,10 +549,13 @@ export default function App() {
               peekedAdvice={peekedAdvice}
               peeking={peeking}
               exportingLlm={exportingLiveLlm}
+              llmConfigured={llmConfigured}
+              llmModelName={llmModelName}
               onChangeCoachEngine={handleChangeCoachEngine}
               onChangeCoachMode={handleChangeCoachMode}
               onPeek={handlePeek}
               onExportLlm={handleExportLiveLlm}
+              onOpenLlmSettings={() => setShowLlmSettings(true)}
               onSaveAndReview={handleSaveAndReview}
             />
           )}

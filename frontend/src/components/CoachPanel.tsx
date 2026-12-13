@@ -1,5 +1,17 @@
-import React from 'react';
-import { Brain, Eye, EyeOff, History, MessageSquareText, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bot,
+  Brain,
+  Eye,
+  EyeOff,
+  History,
+  Loader2,
+  MessageSquareText,
+  Settings,
+  Sparkles,
+  Square,
+} from 'lucide-react';
+import { api } from '../api';
 import type { CoachAdvice, EngineInfo, TableState } from '../types';
 import { TileSvg } from './TileSvg';
 
@@ -9,10 +21,13 @@ interface CoachPanelProps {
   peekedAdvice: CoachAdvice | null;
   peeking: boolean;
   exportingLlm?: boolean;
+  llmConfigured?: boolean;
+  llmModelName?: string;
   onChangeCoachEngine: (engineId: string) => void;
   onChangeCoachMode: (mode: 'off' | 'peek' | 'live') => void;
   onPeek: () => void;
   onExportLlm: () => void;
+  onOpenLlmSettings?: () => void;
   onSaveAndReview: () => void;
 }
 
@@ -22,10 +37,13 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   peekedAdvice,
   peeking,
   exportingLlm = false,
+  llmConfigured = false,
+  llmModelName = '',
   onChangeCoachEngine,
   onChangeCoachMode,
   onPeek,
   onExportLlm,
+  onOpenLlmSettings,
   onSaveAndReview,
 }) => {
   const availableEngines = engines.filter((e) => e.available);
@@ -38,19 +56,111 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
 
   const isMyTurn = Boolean(state && state.status === 'playing' && state.legal_actions.length > 0);
 
+  // Inline live streaming LLM coach explanation right inside the sidebar (doesn't cover the board!)
+  const [inlineText, setInlineText] = useState('');
+  const [inlineStepId, setInlineStepId] = useState<number>(-1);
+  const [inlineStreaming, setInlineStreaming] = useState(false);
+  const [inlineError, setInlineError] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Clear inline explanation automatically when game advances to a new turn
+  useEffect(() => {
+    if (state && state.step_id !== inlineStepId && inlineStepId !== -1) {
+      abortRef.current?.abort();
+      setInlineStreaming(false);
+      setInlineText('');
+      setInlineError('');
+      setInlineStepId(-1);
+    }
+  }, [state?.step_id, inlineStepId]);
+
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const handleInlineExplain = async () => {
+    if (!state) return;
+    if (!llmConfigured && onOpenLlmSettings) {
+      onOpenLlmSettings();
+      return;
+    }
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setInlineStepId(state.step_id);
+    setInlineStreaming(true);
+    setInlineError('');
+    setInlineText('');
+    try {
+      const pkt = await api.getLiveLlmPacket(state.game_id);
+      const resp = await fetch('/api/llm/explain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rdmp_prompt: pkt.prompt_markdown }),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+          try {
+            const ev = JSON.parse(payload);
+            if (ev.type === 'delta' && ev.text) {
+              setInlineText((prev) => prev + String(ev.text));
+            } else if (ev.type === 'error') {
+              setInlineError(String(ev.error || '解读失败'));
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') {
+        setInlineError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      setInlineStreaming(false);
+    }
+  };
+
   return (
-    <aside className="w-[290px] lg:w-[325px] shrink-0 h-full bg-[#101816] border-l border-emerald-900/60 flex flex-col text-stone-100">
+    <aside className="w-[295px] lg:w-[330px] shrink-0 h-full bg-[#101816] border-l border-emerald-900/60 flex flex-col text-stone-100">
       {/* Header */}
-      <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Brain className="w-4 h-4 text-emerald-400" />
-          <span className="font-bold text-sm">AI 实时指导</span>
+      <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Brain className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="font-bold text-sm truncate">AI 实时指导</span>
         </div>
-        {state && (
-          <span className="text-[11px] font-mono text-stone-400">
-            第 {state.step_id} 步
-          </span>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenLlmSettings && (
+            <button
+              type="button"
+              onClick={onOpenLlmSettings}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                llmConfigured
+                  ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-200'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
+              }`}
+              title="配置直连 LLM 教练（DeepSeek / Gemini / OpenAI / Ollama）"
+            >
+              <Settings className="w-3 h-3" />
+              {llmConfigured ? 'LLM 已连' : '配 LLM'}
+            </button>
+          )}
+          {state && <span className="text-[11px] font-mono text-stone-400">#{state.step_id}</span>}
+        </div>
       </div>
 
       {/* Controls: Advisor Engine + Mode */}
@@ -97,9 +207,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       {/* Advice Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
         {!state ? (
-          <div className="text-xs text-stone-400 text-center py-10">
-            请先开始一局对局
-          </div>
+          <div className="text-xs text-stone-400 text-center py-10">请先开始一局对局</div>
         ) : state.coach_mode === 'off' ? (
           <div className="flex flex-col items-center justify-center text-center py-12 text-stone-400 gap-2">
             <EyeOff className="w-7 h-7 opacity-40" />
@@ -152,7 +260,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               </div>
             </div>
 
-            {/* Candidate Bar List (mjai-reviewer style) */}
+            {/* Candidate Bar List */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-stone-400 px-0.5">
                 <span>候选动作评估</span>
@@ -185,12 +293,8 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
-                        {c.q_value !== null && (
-                          <span className="text-stone-300">Q {c.q_value.toFixed(2)}</span>
-                        )}
-                        {c.ev !== null && (
-                          <span className="text-sky-300">PT {c.ev.toFixed(1)}</span>
-                        )}
+                        {c.q_value !== null && <span className="text-stone-300">Q {c.q_value.toFixed(2)}</span>}
+                        {c.ev !== null && <span className="text-sky-300">PT {c.ev.toFixed(1)}</span>}
                         {c.deal_in_prob !== null && c.deal_in_prob > 0.001 && (
                           <span className="text-red-300" title="当前打该牌放铳率">
                             铳 {(c.deal_in_prob * 100).toFixed(1)}%
@@ -213,6 +317,34 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                 );
               })}
             </div>
+
+            {/* Inline Live Streaming LLM Explanation right inside Coach sidebar */}
+            {(inlineText || inlineStreaming || inlineError) && (
+              <div className="bg-black/40 border border-amber-500/40 rounded-xl p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] text-amber-300 font-bold">
+                  <span>AI 教练本手解读{llmModelName ? `（${llmModelName}）` : ''}</span>
+                  <button
+                    type="button"
+                    onClick={onExportLlm}
+                    className="text-emerald-300 hover:underline font-normal cursor-pointer"
+                  >
+                    追问 / RDMP ↗
+                  </button>
+                </div>
+                {inlineError && <div className="text-[11px] text-red-300">{inlineError}</div>}
+                <div className="text-[11.5px] text-stone-200 leading-relaxed whitespace-pre-wrap max-h-[220px] overflow-y-auto">
+                  {inlineText || (
+                    <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      正在流式解读本手…
+                    </span>
+                  )}
+                  {inlineStreaming && inlineText && (
+                    <span className="inline-block w-1.5 h-3.5 bg-amber-400 animate-pulse ml-0.5 align-middle" />
+                  )}
+                </div>
+              </div>
+            )}
           </>
         ) : (
           <div className="text-xs text-stone-400 text-center py-10">
@@ -221,18 +353,42 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         )}
       </div>
 
-      {/* Footer: LLM RDMP Export + Save Current Game for Review */}
+      {/* Footer: Inline Direct LLM Explain + Modal Follow-up + Save & Review */}
       <div className="p-3 border-t border-white/10 bg-black/25 space-y-2">
-        <button
-          type="button"
-          disabled={!state || exportingLlm}
-          onClick={onExportLlm}
-          className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 shadow cursor-pointer"
-          title="直连 LLM 流式解读当前局面与 Mortal Q值（也支持一键复制 RDMP 协议）"
-        >
-          <MessageSquareText className="w-3.5 h-3.5" />
-          {exportingLlm ? '正在准备局面数据…' : 'AI 教练直连解读（流式）'}
-        </button>
+        <div className="grid grid-cols-3 gap-1.5">
+          {inlineStreaming ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="col-span-2 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              停止流式解读
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!state}
+              onClick={handleInlineExplain}
+              className="col-span-2 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 shadow cursor-pointer"
+              title="直连 LLM 在右侧栏直接流式解读当前手牌与 Mortal 选择"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              {llmConfigured ? '本手流式解读' : '配置 LLM 解读'}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={!state || exportingLlm}
+            onClick={onExportLlm}
+            className="inline-flex items-center justify-center gap-1 py-2 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/15 border border-white/10 text-stone-200 cursor-pointer disabled:opacity-40"
+            title="打开弹窗追问或复制 RDMP 协议"
+          >
+            <MessageSquareText className="w-3.5 h-3.5 text-amber-300" />
+            追问
+          </button>
+        </div>
+
         <button
           type="button"
           disabled={!state}
