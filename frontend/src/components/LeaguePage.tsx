@@ -207,7 +207,11 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
   const anyBgRunning = Boolean(
     active &&
       active.rounds.some((r) =>
-        r.npc_tables.some((nt) => nt.status === 'running' || (r.status === 'settling' && nt.status === 'pending')),
+        r.npc_tables.some(
+          (nt) =>
+            nt.status === 'running' ||
+            ((r.status === 'settling' || r.status === 'playing') && nt.status === 'pending'),
+        ),
       ),
   );
 
@@ -549,44 +553,84 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                           </span>
                         </div>
                         <div className="space-y-2">
-                          {currentRoundObj.npc_tables.map((nt) => (
-                            <div
-                              key={nt.table_index}
-                              className="rounded-lg bg-black/35 border border-white/10 px-3 py-2 text-xs space-y-1"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-semibold text-stone-300">第 {nt.table_index} 桌</span>
-                                <span
-                                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                                    nt.status === 'done'
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : nt.status === 'running'
-                                        ? 'bg-amber-500/20 text-amber-200'
-                                        : 'bg-white/5 text-stone-400'
-                                  }`}
-                                >
-                                  {nt.status === 'done'
-                                    ? '已完赛'
-                                    : nt.status === 'running'
-                                      ? `真实推理中 · ${nt.progress || '对局中'}`
-                                      : '开赛后同步演算'}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap gap-1.5 text-[11px] text-stone-300">
-                                {nt.player_ids.map((pid) => (
-                                  <span
-                                    key={pid}
-                                    className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10"
-                                  >
-                                    {rosterById[pid]?.name || pid}
-                                    <span className="text-[9px] text-stone-400 ml-1">
-                                      ({rosterById[pid]?.style_tag})
+                          {currentRoundObj.npc_tables.map((nt) => {
+                            const pct =
+                              nt.status === 'done'
+                                ? 100
+                                : nt.status === 'error'
+                                  ? 0
+                                  : Math.max(0, Math.min(100, nt.progress_pct ?? (nt.status === 'running' ? 12 : 0)));
+                            return (
+                              <div
+                                key={nt.table_index}
+                                className="rounded-lg bg-black/35 border border-white/10 px-3 py-2 text-xs space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-stone-200">第 {nt.table_index} 桌</span>
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                                        nt.status === 'done'
+                                          ? 'bg-emerald-500/20 text-emerald-300'
+                                          : nt.status === 'running'
+                                            ? 'bg-amber-500/20 text-amber-200'
+                                            : nt.status === 'error'
+                                              ? 'bg-red-500/20 text-red-300'
+                                              : 'bg-white/5 text-stone-400'
+                                      }`}
+                                    >
+                                      {nt.status === 'done'
+                                        ? '已完赛'
+                                        : nt.status === 'running'
+                                          ? nt.progress || '真实模型推理中…'
+                                          : nt.status === 'error'
+                                            ? nt.progress || '推理异常'
+                                            : '等待开赛后自动推理'}
                                     </span>
-                                  </span>
-                                ))}
+                                    <span
+                                      className={`font-mono text-[11px] font-bold w-9 text-right ${
+                                        nt.status === 'done'
+                                          ? 'text-emerald-300'
+                                          : nt.status === 'running'
+                                            ? 'text-amber-300'
+                                            : 'text-stone-500'
+                                      }`}
+                                    >
+                                      {pct}%
+                                    </span>
+                                  </div>
+                                </div>
+                                {/* Auto-Inference Real-Time Progress Bar */}
+                                <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-500 ${
+                                      nt.status === 'done'
+                                        ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                                        : nt.status === 'running'
+                                          ? 'bg-gradient-to-r from-amber-500 via-yellow-400 to-emerald-400 animate-pulse'
+                                          : nt.status === 'error'
+                                            ? 'bg-red-500'
+                                            : 'bg-stone-600/40'
+                                    }`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                                <div className="flex flex-wrap gap-1.5 text-[11px] text-stone-300">
+                                  {nt.player_ids.map((pid) => (
+                                    <span
+                                      key={pid}
+                                      className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10"
+                                    >
+                                      {rosterById[pid]?.name || pid}
+                                      <span className="text-[9px] text-stone-400 ml-1">
+                                        ({rosterById[pid]?.style_tag})
+                                      </span>
+                                    </span>
+                                  ))}
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}

@@ -349,6 +349,13 @@ class GameSession:
         self._mjai_log: list[dict[str, Any]] = list(prior_mjai_log) if prior_mjai_log else []
         self._env_log_cursor: int = 0
         self._sync_mjai_log()
+        if self.league_id and self.league_round:
+            league_store.init_human_table_live_snapshot(
+                self.league_id,
+                self.league_round,
+                scores=list(self.env.scores()),
+                first_dealer=int(self.env.oya),
+            )
         self.step_id = 0
         self.status: str = "playing"  # playing | round_end | game_end
         self._ai_game_mode = "4p-red-half" if config.mode == "4p-red-half" else "4p-red-east"
@@ -1296,6 +1303,16 @@ class GameSession:
                     self.arcade_info["achieved_points"] = human_win.points
                     self.arcade_info["achieved_tier"] = human_win.tier_label
                     self.arcade_info["newly_unlocked"] = bool(sc_id and (sc_id in matched_ids) and not was_unlocked)
+
+        if self.league_id and self.league_round:
+            post_scores = list(self.env.scores()) if self.env.done() else list(scores_after)
+            post_rsticks = 0 if self.env.done() else int(self.env.riichi_sticks)
+            league_store.update_human_table_live_scores(
+                self.league_id,
+                self.league_round,
+                scores=post_scores,
+                riichi_sticks=post_rsticks,
+            )
 
         self.status = "round_end"
         self.frozen_state = self._build_table_state_from_snapshot(

@@ -1074,6 +1074,7 @@ export interface LeagueRoundRecord {
     player_ids: string[];
     status: 'pending' | 'running' | 'done' | 'error';
     progress: string;
+    progress_pct?: number;
     result: LeagueTableResult | null;
   }[];
   standings_after:
@@ -1138,7 +1139,9 @@ export interface TableLeagueInfo {
   round_status: 'pending' | 'playing' | 'settling' | 'done';
   total_rounds: number;
   total_regular_rounds: number;
+  kyoku_completed?: number;
   table_seats: {
+    seat_index: number;
     player_id: string;
     name: string;
     is_human: boolean;
@@ -1148,12 +1151,17 @@ export interface TableLeagueInfo {
     rank_delta: number;
     total_pt: number;
     last_pt: number;
+    start_pt: number;
+    game_delta_pt: number;
+    game_pt: number;
+    live_rank: number;
   }[];
   human_table_result: LeagueTableResult | null;
   npc_tables: {
     table_index: number;
     status: 'pending' | 'running' | 'done' | 'error';
     progress: string;
+    progress_pct?: number;
     result: LeagueTableResult | null;
   }[];
   all_npc_done: boolean;

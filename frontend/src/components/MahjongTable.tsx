@@ -81,6 +81,47 @@ interface MahjongTableProps {
 const CANVAS_W = 1040;
 const CANVAS_H = 760;
 
+const fmtSignedPt = (v: number): string => (v > 0 ? `+${v.toFixed(1)}` : v < 0 ? v.toFixed(1) : '0.0');
+const ptToneCls = (v: number): string =>
+  v > 0 ? 'text-emerald-300' : v < 0 ? 'text-red-400' : 'text-stone-300';
+
+/** Pro League Broadcast-style Start / Game (post-kyoku projected) PT badge placed beside each player */
+const LeagueSeatPtBadge: React.FC<{
+  seat: TableLeagueInfo['table_seats'][number];
+  align?: 'left' | 'right';
+  compact?: boolean;
+}> = ({ seat, align = 'left', compact = false }) => {
+  const startVal = Number.isFinite(seat.start_pt) ? seat.start_pt : seat.total_pt;
+  const gameVal = Number.isFinite(seat.game_pt) ? seat.game_pt : startVal;
+  const deltaVal = Number.isFinite(seat.game_delta_pt) ? seat.game_delta_pt : 0;
+  const tooltip = `赛前总分 (start): ${fmtSignedPt(startVal)} pt｜以当前局后积分结束 (game): ${fmtSignedPt(gameVal)} pt（本局实时折算 ${fmtSignedPt(deltaVal)} pt · 暂列本桌第 ${seat.live_rank || '-'} 位）`;
+
+  return (
+    <div
+      title={tooltip}
+      className={`rounded-md bg-[#071511]/92 border border-amber-400/35 shadow-lg font-mono tabular-nums leading-tight ${
+        compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1 text-[11px]'
+      } ${align === 'right' ? 'text-right' : 'text-left'}`}
+    >
+      <div className="flex items-center justify-between gap-2.5">
+        <span className="text-[9px] uppercase tracking-wider text-stone-400 font-sans">start</span>
+        <span className={`font-semibold ${ptToneCls(startVal)}`}>{fmtSignedPt(startVal)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-2.5 mt-0.5 pt-0.5 border-t border-white/10">
+        <span className="text-[9px] uppercase tracking-wider text-amber-300 font-sans font-bold">game</span>
+        <span className={`font-black ${ptToneCls(gameVal)}`}>
+          {fmtSignedPt(gameVal)}
+          {deltaVal !== 0 && (
+            <span className={`ml-1 text-[9px] font-semibold opacity-80 ${ptToneCls(deltaVal)}`}>
+              ({fmtSignedPt(deltaVal)})
+            </span>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+};
+
 const RiichiStick: React.FC<{ vertical?: boolean }> = ({ vertical = false }) => (
   <div
     title="立直棒（1000点）"
@@ -271,8 +312,12 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   }, [leagueInfo]);
 
   useEffect(() => {
-    if (status !== 'game_end' || !leagueInfo) return;
-    if (liveLeagueInfo?.round_status === 'done' && liveLeagueInfo?.all_npc_done) return;
+    if (!leagueInfo) return;
+    const isGameEnd = status === 'game_end';
+    const isPlaying = status === 'playing' || status === 'round_end';
+    if (!isGameEnd && !isPlaying) return;
+    if (isGameEnd && liveLeagueInfo?.round_status === 'done' && liveLeagueInfo?.all_npc_done) return;
+    if (isPlaying && liveLeagueInfo?.all_npc_done) return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -284,8 +329,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
         // ignore transient errors
       }
     };
-    const timer = window.setInterval(poll, 1200);
-    poll();
+    const intervalMs = isGameEnd ? 1200 : 2200;
+    const timer = window.setInterval(poll, intervalMs);
+    if (isGameEnd) poll();
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -297,6 +343,15 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
     liveLeagueInfo?.round_status,
     liveLeagueInfo?.all_npc_done,
   ]);
+
+  const leagueSeatByIdx = useMemo(() => {
+    const map = new Map<number, TableLeagueInfo['table_seats'][number]>();
+    if (!liveLeagueInfo) return map;
+    liveLeagueInfo.table_seats.forEach((s, idx) => {
+      map.set(typeof s.seat_index === 'number' ? s.seat_index : idx, s);
+    });
+    return map;
+  }, [liveLeagueInfo]);
 
   useEffect(() => {
     setMysteryRevealed(false);
@@ -533,17 +588,22 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             )}
           </div>
         )}
-        {/* Top opponent quiet Tenhou nameplate (top-right of top hand) */}
+        {/* Top opponent quiet Tenhou nameplate + League start/game PT (top-right of top hand) */}
         {pTop && (
-          <div className="absolute top-[14px] right-[16px] z-10 flex items-center gap-1.5 bg-[#081c17]/80 border border-white/10 rounded px-2.5 py-1 text-xs text-stone-200">
-            <span className={pTop.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
-              {WIND_ZH[pTop.wind]}
-            </span>
-            <span className="font-medium max-w-[140px] truncate">{pTop.name}</span>
-            {pTop.is_riichi && (
-              <span className="text-[10px] px-1.5 py-0.2 bg-gradient-to-r from-red-600 to-amber-500 text-white font-extrabold border border-amber-200/80 rounded shadow-[0_0_10px_rgba(239,68,68,0.65)]">
-                立直
+          <div className="absolute top-[10px] right-[16px] z-10 flex flex-col items-end gap-1">
+            <div className="flex items-center gap-1.5 bg-[#081c17]/85 border border-white/10 rounded px-2.5 py-1 text-xs text-stone-200">
+              <span className={pTop.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
+                {WIND_ZH[pTop.wind]}
               </span>
+              <span className="font-medium max-w-[140px] truncate">{pTop.name}</span>
+              {pTop.is_riichi && (
+                <span className="text-[10px] px-1.5 py-0.2 bg-gradient-to-r from-red-600 to-amber-500 text-white font-extrabold border border-amber-200/80 rounded shadow-[0_0_10px_rgba(239,68,68,0.65)]">
+                  立直
+                </span>
+              )}
+            </div>
+            {liveLeagueInfo && leagueSeatByIdx.get(pTop.seat) && (
+              <LeagueSeatPtBadge seat={leagueSeatByIdx.get(pTop.seat)!} align="right" compact />
             )}
           </div>
         )}
@@ -679,9 +739,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
 
-        {/* === PRO LEAGUE CONDITION FLOATING CARD (top-right during League Hanchan) === */}
+        {/* === PRO LEAGUE BACKGROUND NPC PROGRESS FLOATING CARD (top-right, clear of Top & Right seats!) === */}
         {liveLeagueInfo && !arcadeInfo && !kSessionInfo && status === 'playing' && (
-          <div className="absolute top-[50px] right-[14px] z-20 flex flex-col items-end">
+          <div className="absolute top-[88px] right-[14px] z-20 flex flex-col items-end">
             {arcadeHintCollapsed ? (
               <button
                 type="button"
@@ -689,13 +749,14 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1c17]/92 hover:bg-[#132922]/95 border border-amber-400/50 text-[11px] font-bold text-amber-200 shadow-lg cursor-pointer"
               >
                 <Trophy className="w-3 h-3 text-amber-300" />
-                联赛 第{liveLeagueInfo.round_number}轮 · {liveLeagueInfo.rule_short}
+                他桌进度 {liveLeagueInfo.npc_tables.filter((t) => t.status === 'done').length}/
+                {liveLeagueInfo.npc_tables.length}
               </button>
             ) : (
-              <div className="w-[222px] rounded-xl bg-[#0d1814]/92 border border-amber-400/50 shadow-2xl px-3 py-2.5 text-left space-y-1.5">
+              <div className="w-[210px] max-h-[136px] overflow-y-auto rounded-xl bg-[#0c1713]/92 border border-amber-400/45 shadow-2xl px-2.5 py-2 text-left space-y-1.5">
                 <div className="flex items-center justify-between gap-1.5">
-                  <div className="inline-flex items-center gap-1 text-[11px] font-black text-amber-200 truncate">
-                    <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <div className="inline-flex items-center gap-1 text-[10px] font-black text-amber-200 truncate">
+                    <Trophy className="w-3 h-3 text-amber-300 shrink-0" />
                     <span className="truncate">
                       第 {liveLeagueInfo.round_number} 轮 · {liveLeagueInfo.rule_short}
                     </span>
@@ -708,40 +769,54 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                     收起
                   </button>
                 </div>
-                <div className="text-[10px] text-emerald-300/85 flex items-center justify-between">
-                  <span>{liveLeagueInfo.phase_label}</span>
-                  <span className="font-mono text-stone-400">
-                    同轮他桌 {liveLeagueInfo.npc_tables.filter((t) => t.status === 'done').length}/
-                    {liveLeagueInfo.npc_tables.length}
-                  </span>
-                </div>
-                <div className="pt-1 border-t border-white/10 space-y-1 text-[11px]">
-                  {liveLeagueInfo.table_seats.map((seat) => (
-                    <div
-                      key={seat.player_id}
-                      className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-0.5 ${
-                        seat.is_human ? 'bg-amber-500/15 text-amber-200 font-bold' : 'text-stone-200'
-                      }`}
-                    >
-                      <span className="truncate">
-                        <span className="font-mono text-[10px] text-stone-400 mr-1">#{seat.rank}</span>
-                        {seat.name}
-                      </span>
-                      <span
-                        className={`font-mono shrink-0 ${
-                          seat.total_pt > 0
-                            ? 'text-emerald-300'
-                            : seat.total_pt < 0
-                              ? 'text-red-400'
-                              : 'text-stone-400'
-                        }`}
-                      >
-                        {seat.total_pt > 0 ? '+' : ''}
-                        {seat.total_pt.toFixed(1)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+
+                {liveLeagueInfo.npc_tables.length === 0 ? (
+                  <div className="text-[10px] text-emerald-300/90">决定战主桌 · 全员同台竞技</div>
+                ) : (
+                  <div className="space-y-1.5 pt-1 border-t border-white/10">
+                    {liveLeagueInfo.npc_tables.map((nt) => {
+                      const pct =
+                        nt.status === 'done'
+                          ? 100
+                          : nt.status === 'error'
+                            ? 0
+                            : Math.max(0, Math.min(100, nt.progress_pct ?? (nt.status === 'running' ? 10 : 0)));
+                      return (
+                        <div key={nt.table_index} className="space-y-0.5">
+                          <div className="flex items-center justify-between gap-1 text-[10px]">
+                            <span className="font-bold text-stone-200 shrink-0">第 {nt.table_index} 桌</span>
+                            <span
+                              className={`truncate ${
+                                nt.status === 'done'
+                                  ? 'text-emerald-300 font-semibold'
+                                  : nt.status === 'running'
+                                    ? 'text-amber-200'
+                                    : 'text-stone-400'
+                              }`}
+                            >
+                              {nt.status === 'done' ? '已完赛' : nt.progress || '排队中'}
+                            </span>
+                            <span className="font-mono text-[9px] text-stone-300 shrink-0">{pct}%</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-500 ${
+                                nt.status === 'done'
+                                  ? 'bg-emerald-400'
+                                  : nt.status === 'running'
+                                    ? 'bg-gradient-to-r from-amber-500 via-yellow-300 to-emerald-400'
+                                    : nt.status === 'error'
+                                      ? 'bg-red-500'
+                                      : 'bg-stone-600/40'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -778,8 +853,8 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
         {pLeft && (
-          <div className="absolute left-[12px] top-[230px] z-10 flex flex-col items-start gap-2">
-            <div className="flex items-center gap-1.5 bg-[#081c17]/80 border border-white/10 rounded px-2 py-1 text-xs text-stone-200">
+          <div className="absolute left-[12px] top-[230px] z-10 flex flex-col items-start gap-1.5">
+            <div className="flex items-center gap-1.5 bg-[#081c17]/85 border border-white/10 rounded px-2 py-1 text-xs text-stone-200">
               <span className={pLeft.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
                 {WIND_ZH[pLeft.wind]}
               </span>
@@ -790,6 +865,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                 </span>
               )}
             </div>
+            {liveLeagueInfo && leagueSeatByIdx.get(pLeft.seat) && (
+              <LeagueSeatPtBadge seat={leagueSeatByIdx.get(pLeft.seat)!} align="left" compact />
+            )}
             {pLeft.melds.length > 0 && (
               <div className="flex flex-col items-start gap-2">
                 {pLeft.melds.map((m, i) => (
@@ -831,8 +909,8 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
         {pRight && (
-          <div className="absolute right-[12px] top-[230px] z-10 flex flex-col items-end gap-2">
-            <div className="flex items-center gap-1.5 bg-[#081c17]/80 border border-white/10 rounded px-2 py-1 text-xs text-stone-200">
+          <div className="absolute right-[12px] top-[230px] z-10 flex flex-col items-end gap-1.5">
+            <div className="flex items-center gap-1.5 bg-[#081c17]/85 border border-white/10 rounded px-2 py-1 text-xs text-stone-200">
               <span className={pRight.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
                 {WIND_ZH[pRight.wind]}
               </span>
@@ -843,6 +921,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                 </span>
               )}
             </div>
+            {liveLeagueInfo && leagueSeatByIdx.get(pRight.seat) && (
+              <LeagueSeatPtBadge seat={leagueSeatByIdx.get(pRight.seat)!} align="right" compact />
+            )}
             {pRight.melds.length > 0 && (
               <div className="flex flex-col items-end gap-2">
                 {pRight.melds.map((m, i) => (
@@ -1244,6 +1325,22 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
 
+        {/* === BOTTOM PLAYER LEAGUE NAMEPLATE + START / GAME PT (above toggles, left of river) === */}
+        {pBottom && liveLeagueInfo && leagueSeatByIdx.get(pBottom.seat) && (status === 'playing' || status === 'round_end') && (
+          <div className="absolute bottom-[144px] left-[16px] z-20 flex flex-col items-start gap-1">
+            <div className="flex items-center gap-1.5 bg-[#081c17]/88 border border-amber-400/45 rounded px-2.5 py-1 text-xs text-amber-100 shadow-lg">
+              <span className={pBottom.is_oya ? 'text-red-400 font-bold' : 'text-emerald-400 font-semibold'}>
+                {WIND_ZH[pBottom.wind]}
+              </span>
+              <span className="font-bold max-w-[116px] truncate">{pBottom.name}</span>
+              <span className="text-[10px] font-mono text-amber-300/90">
+                #{leagueSeatByIdx.get(pBottom.seat)!.rank}
+              </span>
+            </div>
+            <LeagueSeatPtBadge seat={leagueSeatByIdx.get(pBottom.seat)!} align="left" compact />
+          </div>
+        )}
+
         {/* === CLASSIC TENHOU HORIZONTAL TOGGLES + RIICHI / FURITEN / NO-YAKU STATUS === */}
         {status === 'playing' && (
           <div className="absolute bottom-[106px] left-[16px] z-20 flex flex-wrap items-center gap-2 max-w-[740px]">
@@ -1594,56 +1691,92 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                       )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {liveLeagueInfo.npc_tables.map((nt) => (
-                        <div
-                          key={nt.table_index}
-                          className="rounded-lg bg-black/35 border border-white/10 px-3 py-2 text-[11px]"
-                        >
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="font-bold text-stone-300">第 {nt.table_index} 桌</span>
-                            <span
-                              className={`text-[10px] font-semibold ${
-                                nt.status === 'done'
-                                  ? 'text-emerald-300'
-                                  : nt.status === 'running'
-                                    ? 'text-amber-300'
-                                    : nt.status === 'error'
-                                      ? 'text-red-400'
-                                      : 'text-stone-400'
-                              }`}
-                            >
-                              {nt.status === 'done' ? '已完赛' : nt.progress || '等待开局'}
-                            </span>
+                      {liveLeagueInfo.npc_tables.map((nt) => {
+                        const pct =
+                          nt.status === 'done'
+                            ? 100
+                            : nt.status === 'error'
+                              ? 0
+                              : Math.max(0, Math.min(100, nt.progress_pct ?? (nt.status === 'running' ? 12 : 0)));
+                        return (
+                          <div
+                            key={nt.table_index}
+                            className="rounded-lg bg-black/35 border border-white/10 px-3 py-2 text-[11px] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-stone-300">第 {nt.table_index} 桌</span>
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`text-[10px] font-semibold ${
+                                    nt.status === 'done'
+                                      ? 'text-emerald-300'
+                                      : nt.status === 'running'
+                                        ? 'text-amber-300'
+                                        : nt.status === 'error'
+                                          ? 'text-red-400'
+                                          : 'text-stone-400'
+                                  }`}
+                                >
+                                  {nt.status === 'done' ? '已完赛' : nt.progress || '排队中'}
+                                </span>
+                                <span
+                                  className={`font-mono text-[10px] font-bold ${
+                                    nt.status === 'done'
+                                      ? 'text-emerald-300'
+                                      : nt.status === 'running'
+                                        ? 'text-amber-300'
+                                        : 'text-stone-500'
+                                  }`}
+                                >
+                                  {pct}%
+                                </span>
+                              </div>
+                            </div>
+                            {/* Real-Time Progress Bar */}
+                            <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${
+                                  nt.status === 'done'
+                                    ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                                    : nt.status === 'running'
+                                      ? 'bg-gradient-to-r from-amber-500 via-yellow-300 to-emerald-400 animate-pulse'
+                                      : nt.status === 'error'
+                                        ? 'bg-red-500'
+                                        : 'bg-stone-600/40'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            {nt.result ? (
+                              <div className="space-y-0.5 pt-0.5">
+                                {[0, 1, 2, 3]
+                                  .sort((a, b) => (nt.result!.ranks[a] || 4) - (nt.result!.ranks[b] || 4))
+                                  .map((i) => (
+                                    <div key={nt.result!.player_ids[i]} className="flex items-center justify-between">
+                                      <span className="text-stone-200 truncate">
+                                        <span className="text-stone-500 mr-1">{nt.result!.ranks[i]}.</span>
+                                        {nt.result!.names[i]}
+                                      </span>
+                                      <span
+                                        className={`font-mono ${
+                                          nt.result!.pts[i] >= 0 ? 'text-emerald-300' : 'text-red-400'
+                                        }`}
+                                      >
+                                        {nt.result!.pts[i] >= 0 ? '+' : ''}
+                                        {nt.result!.pts[i].toFixed(1)}
+                                      </span>
+                                    </div>
+                                  ))}
+                              </div>
+                            ) : (
+                              <div className="text-stone-400 py-0.5 flex items-center gap-1.5 text-[10px]">
+                                <Loader2 className="w-3 h-3 animate-spin text-amber-300 shrink-0" />
+                                真实模型自动推理进行中…
+                              </div>
+                            )}
                           </div>
-                          {nt.result ? (
-                            <div className="space-y-0.5">
-                              {[0, 1, 2, 3]
-                                .sort((a, b) => (nt.result!.ranks[a] || 4) - (nt.result!.ranks[b] || 4))
-                                .map((i) => (
-                                  <div key={nt.result!.player_ids[i]} className="flex items-center justify-between">
-                                    <span className="text-stone-200 truncate">
-                                      <span className="text-stone-500 mr-1">{nt.result!.ranks[i]}.</span>
-                                      {nt.result!.names[i]}
-                                    </span>
-                                    <span
-                                      className={`font-mono ${
-                                        nt.result!.pts[i] >= 0 ? 'text-emerald-300' : 'text-red-400'
-                                      }`}
-                                    >
-                                      {nt.result!.pts[i] >= 0 ? '+' : ''}
-                                      {nt.result!.pts[i].toFixed(1)}
-                                    </span>
-                                  </div>
-                                ))}
-                            </div>
-                          ) : (
-                            <div className="text-stone-400 py-1 flex items-center gap-1.5">
-                              <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
-                              真实模型对局进行中（{nt.progress || '排队中'}）…
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

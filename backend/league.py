@@ -219,6 +219,29 @@ def compute_league_table_pts(
     return pts
 
 
+def compute_projected_league_pts(
+    scores: list[int],
+    riichi_sticks: int,
+    rule_preset: str,
+    first_dealer: int = 0,
+) -> tuple[list[float], list[int]]:
+    """Compute hypothetical table pts & ranks if the match ended right now with `(scores, riichi_sticks)`.
+
+    Per official pro rules, any leftover riichi sticks on the table after a draw go to the current 1st place
+    (breaking ties by starting-dealer distance), ensuring exact zero-sum pt projection.
+    """
+    eff_scores = [int(x) for x in scores]
+    order = sorted(range(4), key=lambda s: (-eff_scores[s], (s - first_dealer) % 4))
+    if riichi_sticks > 0:
+        eff_scores[order[0]] += int(riichi_sticks) * 1000
+        order = sorted(range(4), key=lambda s: (-eff_scores[s], (s - first_dealer) % 4))
+    eff_ranks = [0, 0, 0, 0]
+    for rk_idx, s in enumerate(order, start=1):
+        eff_ranks[s] = rk_idx
+    pts = compute_league_table_pts(eff_scores, eff_ranks, rule_preset)
+    return pts, eff_ranks
+
+
 # ---------------------------------------------------------------------------
 # Curated Named Pro Roster (100% Real Models: Mortal Personas + Akochan Tactics)
 # ---------------------------------------------------------------------------
@@ -425,7 +448,9 @@ async def simulate_real_model_npc_table(
     full_log: list[dict[str, Any]] = []
     env_cursor = 0
     wind_zh = {0: "东", 1: "南", 2: "西", 3: "北"}
-    last_kyoku_reported = ""
+    base_kyokus = 8.0 if mode == "4p-red-half" else 4.0
+    last_prog_key = ("", -1)
+    last_pct = 3
 
     try:
         steps = 0
@@ -436,10 +461,21 @@ async def simulate_real_model_npc_table(
                 env_cursor += len(raw_slice)
 
             if on_progress is not None:
-                k_lbl = f"{wind_zh.get(int(env.round_wind), '东')}{int(env.kyoku_idx) + 1}局"
-                if k_lbl != last_kyoku_reported:
-                    last_kyoku_reported = k_lbl
-                    on_progress(k_lbl)
+                rw_i = int(env.round_wind)
+                ki = int(env.kyoku_idx)
+                hb = int(env.honba)
+                rem = int(env.remaining_tiles)
+                k_pos = min(float(rw_i * 4 + ki), base_kyokus - 0.15)
+                in_kyoku = max(0.0, min(1.0, (70.0 - rem) / 70.0))
+                raw_pct = int(round(((k_pos + in_kyoku) / base_kyokus) * 95.0))
+                pct = max(last_pct, min(96, max(3, raw_pct)))
+                last_pct = pct
+                hb_str = f" {hb}本" if hb > 0 else ""
+                k_lbl = f"{wind_zh.get(rw_i, '东')}{ki + 1}局{hb_str} · 余{rem}张"
+                prog_key = (f"{rw_i}-{ki}-{hb}", pct)
+                if prog_key != last_prog_key:
+                    last_prog_key = prog_key
+                    on_progress(k_lbl, pct)
 
             acts: dict[int, Any] = {}
             for seat, obs in obs_dict.items():
@@ -588,6 +624,7 @@ class LeagueStore:
                     "player_ids": tbl,
                     "status": "pending",  # pending | running | done | error
                     "progress": "",
+                    "progress_pct": 0,
                     "result": None,
                 }
                 for ti, tbl in enumerate(tables[1:], start=1)
@@ -602,6 +639,11 @@ class LeagueStore:
                     "status": "pending",
                     "result": None,
                     "replay_id": "",
+                    "start_pts": None,
+                    "live_scores": None,
+                    "live_rsticks": 0,
+                    "live_first_dealer": 0,
+                    "kyoku_completed": 0,
                 },
                 "npc_tables": npc_tbls,
                 "standings_after": None,
@@ -691,11 +733,13 @@ class LeagueStore:
                     if not self.active or self.active["league_id"] != league_id:
                         return
                     nt["status"] = "running"
-                    nt["progress"] = "开局中"
+                    nt["progress"] = "模型初始化中…"
+                    nt["progress_pct"] = 2
                     self._save()
 
-                    def _on_prog(lbl: str, _nt=nt) -> None:
+                    def _on_prog(lbl: str, pct: int = 0, _nt=nt) -> None:
                         _nt["progress"] = lbl
+                        _nt["progress_pct"] = max(int(_nt.get("progress_pct", 0)), int(pct))
 
                     try:
                         res = await simulate_real_model_npc_table(
@@ -709,6 +753,7 @@ class LeagueStore:
                         nt["result"] = res
                         nt["status"] = "done"
                         nt["progress"] = "已完赛"
+                        nt["progress_pct"] = 100
                     except Exception as exc:
                         nt["status"] = "error"
                         nt["progress"] = f"异常: {exc}"
@@ -718,6 +763,52 @@ class LeagueStore:
             self._try_commit_round(league_id, round_number)
 
         self._bg_tasks[key] = asyncio.create_task(_worker())
+
+    def init_human_table_live_snapshot(
+        self,
+        league_id: str,
+        round_number: int,
+        *,
+        scores: list[int],
+        first_dealer: int = 0,
+    ) -> None:
+        """Snapshot pre-round `start_pt` and initial table scores at the start of the round."""
+        league = self.get_league(league_id)
+        if not league:
+            return
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd:
+            return
+        tbl = rnd["human_table"]
+        if not tbl.get("start_pts"):
+            st_by_id = {r["player_id"]: float(r.get("total_pt", 0.0)) for r in league["standings"]}
+            tbl["start_pts"] = {pid: round(st_by_id.get(pid, 0.0), 1) for pid in tbl["player_ids"]}
+        tbl["live_scores"] = [int(x) for x in scores]
+        tbl["live_rsticks"] = 0
+        tbl["live_first_dealer"] = int(first_dealer) % 4
+        tbl["kyoku_completed"] = 0
+        self._save()
+
+    def update_human_table_live_scores(
+        self,
+        league_id: str,
+        round_number: int,
+        *,
+        scores: list[int],
+        riichi_sticks: int = 0,
+    ) -> None:
+        """Called right after EVERY kyoku ends to refresh the projected `game` pt snapshot."""
+        league = self.get_league(league_id)
+        if not league:
+            return
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd:
+            return
+        tbl = rnd["human_table"]
+        tbl["live_scores"] = [int(x) for x in scores]
+        tbl["live_rsticks"] = int(riichi_sticks)
+        tbl["kyoku_completed"] = int(tbl.get("kyoku_completed") or 0) + 1
+        self._save()
 
     def record_human_table_result(
         self,
@@ -889,6 +980,11 @@ class LeagueStore:
                     "status": "pending",
                     "result": None,
                     "replay_id": "",
+                    "start_pts": None,
+                    "live_scores": None,
+                    "live_rsticks": 0,
+                    "live_first_dealer": 0,
+                    "kyoku_completed": 0,
                 },
                 "npc_tables": [],
                 "standings_after": None,
@@ -949,16 +1045,26 @@ class LeagueStore:
             return league
         roster_by_id = {p["player_id"]: p for p in league["roster"]}
         tbl["status"] = "running"
+        tbl["progress"] = "模型初始化中…"
+        tbl["progress_pct"] = 2
         self._save()
+
+        def _on_fprog(lbl: str, pct: int = 0) -> None:
+            tbl["progress"] = lbl
+            tbl["progress_pct"] = max(int(tbl.get("progress_pct", 0)), int(pct))
+
         res = await simulate_real_model_npc_table(
             table_player_ids=list(tbl["player_ids"]),
             roster_by_id=roster_by_id,
             rule_preset=league["config"]["rule_preset"],
             mode=league["config"]["mode"],
             seed=f"{league_id}-final-r{round_number}-{uuid.uuid4().hex[:4]}",
+            on_progress=_on_fprog,
         )
         tbl["result"] = res
         tbl["status"] = "done"
+        tbl["progress"] = "已完赛"
+        tbl["progress_pct"] = 100
         self._try_commit_round(league_id, round_number)
         return league
 
@@ -978,10 +1084,40 @@ class LeagueStore:
         if not rnd:
             return None
         st_by_id = {r["player_id"]: r for r in league["standings"]}
+        htbl = rnd["human_table"]
+        pids = list(htbl["player_ids"])
+        saved_start_pts: dict[str, float] = htbl.get("start_pts") or {}
+        rule_preset = league["config"]["rule_preset"]
+
+        # Resolve per-seat projected table pt delta & live rank (updated after each kyoku!)
+        h_res = htbl.get("result")
+        if h_res and len(h_res.get("pts", [])) == 4:
+            live_deltas = [float(x) for x in h_res["pts"]]
+            live_ranks = [int(x) for x in h_res["ranks"]]
+        elif htbl.get("live_scores") and len(htbl["live_scores"]) == 4:
+            live_deltas, live_ranks = compute_projected_league_pts(
+                htbl["live_scores"],
+                int(htbl.get("live_rsticks", 0)),
+                rule_preset,
+                int(htbl.get("live_first_dealer", 0)),
+            )
+        else:
+            live_deltas = [0.0, 0.0, 0.0, 0.0]
+            live_ranks = [1, 2, 3, 4]
+
         table_seats = []
-        for pid in rnd["human_table"]["player_ids"]:
+        for idx, pid in enumerate(pids):
             row = st_by_id.get(pid) or {}
+            if pid in saved_start_pts:
+                s_pt = round(float(saved_start_pts[pid]), 1)
+            elif rnd["status"] == "done":
+                s_pt = round(float(row.get("total_pt", 0.0)) - float(row.get("last_pt", 0.0)), 1)
+            else:
+                s_pt = round(float(row.get("total_pt", 0.0)), 1)
+            d_pt = round(float(live_deltas[idx]), 1) if idx < len(live_deltas) else 0.0
+            g_pt = round(s_pt + d_pt, 1)
             table_seats.append({
+                "seat_index": idx,
                 "player_id": pid,
                 "name": row.get("name", pid),
                 "is_human": bool(row.get("is_human", False)),
@@ -991,12 +1127,21 @@ class LeagueStore:
                 "rank_delta": int(row.get("rank_delta", 0)),
                 "total_pt": float(row.get("total_pt", 0.0)),
                 "last_pt": float(row.get("last_pt", 0.0)),
+                "start_pt": s_pt,
+                "game_delta_pt": d_pt,
+                "game_pt": g_pt,
+                "live_rank": int(live_ranks[idx]) if idx < len(live_ranks) else idx + 1,
             })
         npc_status = [
             {
                 "table_index": nt["table_index"],
                 "status": nt["status"],
                 "progress": nt.get("progress", ""),
+                "progress_pct": (
+                    100
+                    if nt["status"] == "done"
+                    else int(nt.get("progress_pct", 0))
+                ),
                 "result": nt.get("result"),
             }
             for nt in rnd.get("npc_tables") or []
@@ -1015,6 +1160,7 @@ class LeagueStore:
             "round_status": rnd["status"],
             "total_rounds": len(league["rounds"]),
             "total_regular_rounds": league["total_regular_rounds"],
+            "kyoku_completed": int(htbl.get("kyoku_completed") or 0),
             "table_seats": table_seats,
             "human_table_result": rnd["human_table"].get("result"),
             "npc_tables": npc_status,
