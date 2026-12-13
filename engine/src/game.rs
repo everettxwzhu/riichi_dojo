@@ -250,6 +250,9 @@ pub struct GameEngine {
     kan_owners: Vec<usize>,
     any_call_occurred: bool,
     first_four_discards: Vec<Tile34>,
+    last_discard_is_riichi: bool,
+    last_discard_after_kan: bool,
+    dealer_win_streak: u32,
     kyoku_start_scores: [i32; 4],
     kyoku_riichi_spent: [i32; 4],
     preset_walls: VecDeque<Wall>,
@@ -305,6 +308,9 @@ impl GameEngine {
             kan_owners: Vec::new(),
             any_call_occurred: false,
             first_four_discards: Vec::new(),
+            last_discard_is_riichi: false,
+            last_discard_after_kan: false,
+            dealer_win_streak: 0,
             kyoku_start_scores: [s; 4],
             kyoku_riichi_spent: [0; 4],
             preset_walls: VecDeque::from(preset_walls),
@@ -333,6 +339,7 @@ impl GameEngine {
         self.kyoku_counter = 0;
         self.honba = 0;
         self.riichi_sticks = 0;
+        self.dealer_win_streak = 0;
         self.mjai_log.clear();
         self.last_round_result = None;
         self.log_event(ev_start_game);
@@ -366,6 +373,7 @@ impl GameEngine {
         self.kyoku_counter = 0;
         self.honba = honba;
         self.riichi_sticks = riichi_sticks;
+        self.dealer_win_streak = 0;
         self.mjai_log.clear();
         self.last_round_result = None;
         self.preset_walls.clear();
@@ -448,6 +456,8 @@ impl GameEngine {
         self.pending_kan_dora = 0;
         self.kan_owners.clear();
         self.any_call_occurred = false;
+        self.last_discard_is_riichi = false;
+        self.last_discard_after_kan = false;
         self.first_four_discards.clear();
         self.kyoku_start_scores = self.scores();
         self.kyoku_riichi_spent = [0; 4];
@@ -624,6 +634,8 @@ impl GameEngine {
         });
         self.last_discard = Some((actor, tile));
         self.drawn_tile = None;
+        self.last_discard_is_riichi = is_riichi_tile;
+        self.last_discard_after_kan = self.is_rinshan_flag;
         self.is_rinshan_flag = false;
 
         self.log_event(|| ev_dahai(actor as u8, tile, tsumogiri));
@@ -1033,6 +1045,10 @@ impl GameEngine {
             chiihou: is_tsumo && is_first && seat != oya,
             seat_wind: self.seat_wind(seat),
             round_wind: self.round_wind(),
+            renhou: !is_tsumo && !is_chankan && is_first && seat != oya,
+            tsubamegaeshi: !is_tsumo && !is_chankan && self.last_discard_is_riichi,
+            kanburi: !is_tsumo && !is_chankan && self.last_discard_after_kan,
+            paarenchan: seat == oya && self.dealer_win_streak >= 7,
         }
     }
 
@@ -1191,6 +1207,11 @@ impl GameEngine {
         let prev_honba = self.honba;
         let prev_rsticks = self.riichi_sticks;
         self.riichi_sticks = 0;
+        if oya_won {
+            self.dealer_win_streak += 1;
+        } else {
+            self.dealer_win_streak = 0;
+        }
 
         self.record_round_result(
             "hora",
@@ -1252,6 +1273,7 @@ impl GameEngine {
 
         self.log_event(|| ev_ryukyoku(deltas, "exhaustive_draw"));
         let oya_tenpai = tenpai_seats.contains(&self.oya());
+        self.dealer_win_streak = 0;
 
         self.record_round_result(
             "ryukyoku",
@@ -1269,6 +1291,7 @@ impl GameEngine {
 
     fn finish_abortive_draw(&mut self, reason: &str) {
         let deltas = [0i32; 4];
+        self.dealer_win_streak = 0;
         self.log_event(|| ev_ryukyoku(deltas, reason));
         self.record_round_result(
             "ryukyoku",
@@ -1617,6 +1640,7 @@ impl GameEngine {
             chiihou: false,
             seat_wind: self.seat_wind(seat),
             round_wind: self.round_wind(),
+            ..Default::default()
         }
     }
 

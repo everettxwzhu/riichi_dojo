@@ -115,6 +115,7 @@ class WinnerDetail(BaseModel):
     score_text: str = ""  # e.g. "8000点" / "2000 / 4000点" / "4000点 ALL"
     tier_label: str = ""  # e.g. "满贯" / "跳满" / "倍满" / "三倍满" / "役满"
     yaku: list[dict[str, Any]] = Field(default_factory=list)
+    local_yaku: list[dict[str, Any]] = Field(default_factory=list)
     yakuman: bool = False
     dora_indicators: list[str] = Field(default_factory=list)
     ura_dora_indicators: list[str] = Field(default_factory=list)

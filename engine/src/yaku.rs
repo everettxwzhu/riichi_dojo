@@ -131,6 +131,124 @@ pub struct WinConditions {
     pub chiihou: bool,
     pub seat_wind: u8,
     pub round_wind: u8,
+    // Display-only local yaku triggers (never affect standard scoring or win eligibility)
+    pub renhou: bool,
+    pub tsubamegaeshi: bool,
+    pub kanburi: bool,
+    pub paarenchan: bool,
+}
+
+/// Category 1 (hand/pattern) & Category 2 (situational) Local Yaku (古役),
+/// detected for display/achievement ONLY — never used in score or eligibility math.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum LocalYakuId {
+    IsshokuSanjun = 101,
+    Sanrenkou = 102,
+    Uumenchii = 103,
+    Shiiaruraotai = 104,
+    Tanhon = 105,
+    Tsubamegaeshi = 106,
+    Kanburi = 107,
+    Beniitten = 108,
+    Daisharin = 109,
+    Daichikurin = 110,
+    Daisuurin = 111,
+    Daichisei = 112,
+    Suurenkou = 113,
+    Benikujaku = 114,
+    Kuroiisou = 115,
+    Hyakumangoku = 116,
+    TouhokuShinkansen = 117,
+    Kinmonkyou = 118,
+    Renhou = 119,
+    Ishinouenimosannen = 120,
+    Paarenchan = 121,
+}
+
+impl LocalYakuId {
+    pub const fn id(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn name_zh(self) -> &'static str {
+        match self {
+            LocalYakuId::IsshokuSanjun => "一色三同顺",
+            LocalYakuId::Sanrenkou => "三连刻",
+            LocalYakuId::Uumenchii => "五门齐",
+            LocalYakuId::Shiiaruraotai => "十二落抬",
+            LocalYakuId::Tanhon => "断红",
+            LocalYakuId::Tsubamegaeshi => "燕返",
+            LocalYakuId::Kanburi => "杠振",
+            LocalYakuId::Beniitten => "红一点",
+            LocalYakuId::Daisharin => "大车轮",
+            LocalYakuId::Daichikurin => "大竹林",
+            LocalYakuId::Daisuurin => "大数邻",
+            LocalYakuId::Daichisei => "大七星",
+            LocalYakuId::Suurenkou => "四连刻",
+            LocalYakuId::Benikujaku => "红孔雀",
+            LocalYakuId::Kuroiisou => "黑一色",
+            LocalYakuId::Hyakumangoku => "百万石",
+            LocalYakuId::TouhokuShinkansen => "东北新干线",
+            LocalYakuId::Kinmonkyou => "金门桥",
+            LocalYakuId::Renhou => "人和",
+            LocalYakuId::Ishinouenimosannen => "石上三年",
+            LocalYakuId::Paarenchan => "八连庄",
+        }
+    }
+
+    pub const fn is_yakuman(self) -> bool {
+        matches!(
+            self,
+            LocalYakuId::Beniitten
+                | LocalYakuId::Daisharin
+                | LocalYakuId::Daichikurin
+                | LocalYakuId::Daisuurin
+                | LocalYakuId::Daichisei
+                | LocalYakuId::Suurenkou
+                | LocalYakuId::Benikujaku
+                | LocalYakuId::Kuroiisou
+                | LocalYakuId::Hyakumangoku
+                | LocalYakuId::TouhokuShinkansen
+                | LocalYakuId::Kinmonkyou
+                | LocalYakuId::Renhou
+                | LocalYakuId::Ishinouenimosannen
+                | LocalYakuId::Paarenchan
+        )
+    }
+
+    pub const fn description_zh(self) -> &'static str {
+        match self {
+            LocalYakuId::IsshokuSanjun => "同花色三组完全相同的顺子",
+            LocalYakuId::Sanrenkou => "同花色连续三组刻子/杠子",
+            LocalYakuId::Uumenchii => "手牌齐聚万、筒、索、风、三元五类牌",
+            LocalYakuId::Shiiaruraotai => "四组明副露后单骑和牌",
+            LocalYakuId::Tanhon => "全手不含任何带红颜料的牌",
+            LocalYakuId::Tsubamegaeshi => "荣和他人立直宣言牌",
+            LocalYakuId::Kanburi => "荣和他人开杠后的岭上舍牌",
+            LocalYakuId::Beniitten => "仅由 23468 索与红中组成",
+            LocalYakuId::Daisharin => "门前清 22334455667788 筒",
+            LocalYakuId::Daichikurin => "门前清 22334455667788 索",
+            LocalYakuId::Daisuurin => "门前清 22334455667788 万",
+            LocalYakuId::Daichisei => "门前清七种字牌各一对（字一色七对子）",
+            LocalYakuId::Suurenkou => "同花色连续四组刻子/杠子",
+            LocalYakuId::Benikujaku => "仅由 1579 索与红中组成",
+            LocalYakuId::Kuroiisou => "仅由 248 筒与风牌组成",
+            LocalYakuId::Hyakumangoku => "万子清一色且牌面数字总和 ≥ 100",
+            LocalYakuId::TouhokuShinkansen => "一气通贯 + 东与北构成剩余刻子与雀头",
+            LocalYakuId::Kinmonkyou => "同花色 123 + 345 + 567 + 789 四组顺子",
+            LocalYakuId::Renhou => "闲家第一巡无人鸣牌荣和",
+            LocalYakuId::Ishinouenimosannen => "两立直状态下海底捞月或河底捞鱼",
+            LocalYakuId::Paarenchan => "庄家连续和牌八次及以上",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalYakuEntry {
+    pub yaku: LocalYakuId,
+    pub han_label: &'static str,
+    pub is_yakuman: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -608,4 +726,239 @@ fn eval_standard_yaku(
     }
 
     has_pinfu
+}
+
+/// Detect all Category 1 (pattern) & Category 2 (situational) Local Yaku (古役)
+/// on an already-validated winning hand decomposition.
+/// Purely informational — NEVER affects win eligibility, han, fu, or points!
+pub fn evaluate_local_yaku(
+    decomp: &HandDecomp,
+    closed_counts: &[u8; 34],
+    melds: &[Meld],
+    cond: &WinConditions,
+) -> Vec<LocalYakuEntry> {
+    let mut out: Vec<LocalYakuEntry> = Vec::new();
+    let is_open = melds.iter().any(|m| m.opened);
+    let all_counts = count_all_tiles_34(closed_counts, melds);
+
+    let mut push = |y: LocalYakuId, han_label: &'static str| {
+        if !out.iter().any(|e| e.yaku == y) {
+            out.push(LocalYakuEntry {
+                yaku: y,
+                han_label,
+                is_yakuman: y.is_yakuman(),
+            });
+        }
+    };
+
+    // ==================== Category 2: Situational Local Yaku ====================
+    if cond.renhou && !cond.tsumo && !cond.chankan {
+        push(LocalYakuId::Renhou, "古役满");
+    }
+    if cond.double_riichi && (cond.haitei || cond.houtei) {
+        push(LocalYakuId::Ishinouenimosannen, "古役满");
+    }
+    if cond.paarenchan {
+        push(LocalYakuId::Paarenchan, "古役满");
+    }
+    if cond.tsubamegaeshi && !cond.tsumo && !cond.chankan {
+        push(LocalYakuId::Tsubamegaeshi, "古役 1番");
+    }
+    if cond.kanburi && !cond.tsumo && !cond.chankan {
+        push(LocalYakuId::Kanburi, "古役 1番");
+    }
+
+    // ==================== Category 1A: Tile-Set Local Yakuman & Patterns ====================
+    // Daisharin / Daichikurin / Daisuurin (closed 22334455667788 of one suit)
+    if melds.is_empty() && !is_open {
+        let is_2_to_8_pairs = |base: usize| -> bool {
+            (0..34).all(|i| {
+                if i >= base + 1 && i <= base + 7 {
+                    all_counts[i] == 2
+                } else {
+                    all_counts[i] == 0
+                }
+            })
+        };
+        if is_2_to_8_pairs(9) {
+            push(LocalYakuId::Daisharin, "古役满");
+        } else if is_2_to_8_pairs(18) {
+            push(LocalYakuId::Daichikurin, "古役满");
+        } else if is_2_to_8_pairs(0) {
+            push(LocalYakuId::Daisuurin, "古役满");
+        }
+        // Daichisei (7 distinct honor pairs, closed)
+        if all_counts[0..27].iter().all(|&c| c == 0)
+            && all_counts[27..34].iter().all(|&c| c == 2)
+        {
+            push(LocalYakuId::Daichisei, "古双倍役满");
+        }
+    }
+
+    // Beniitten (红一点): only 2s(19), 3s(20), 4s(21), 6s(23), 8s(25), Chun(33), MUST contain Chun
+    let is_beniitten = all_counts[33] > 0
+        && (0..34).all(|t| all_counts[t] == 0 || matches!(t, 19 | 20 | 21 | 23 | 25 | 33));
+    if is_beniitten {
+        push(LocalYakuId::Beniitten, "古役满");
+    }
+
+    // Benikujaku (红孔雀): only 1s(18), 5s(22), 7s(24), 9s(26), Chun(33), MUST contain both Sou & Chun
+    let has_sou = all_counts[18..27].iter().any(|&c| c > 0);
+    let is_benikujaku = all_counts[33] > 0
+        && has_sou
+        && (0..34).all(|t| all_counts[t] == 0 || matches!(t, 18 | 22 | 24 | 26 | 33));
+    if is_benikujaku {
+        push(LocalYakuId::Benikujaku, "古役满");
+    }
+
+    // Kuroiisou (黑一色): only 2p(10), 4p(12), 8p(16), E(27), S(28), W(29), N(30), MUST contain both Pin & Wind
+    let has_pin = all_counts[9..18].iter().any(|&c| c > 0);
+    let has_wind = all_counts[27..31].iter().any(|&c| c > 0);
+    let is_kuroiisou = has_pin
+        && has_wind
+        && (0..34).all(|t| all_counts[t] == 0 || matches!(t, 10 | 12 | 16 | 27 | 28 | 29 | 30));
+    if is_kuroiisou {
+        push(LocalYakuId::Kuroiisou, "古役满");
+    }
+
+    // Shiiaruraotai (十二落抬): 4 open melds (Chi/Pon/Daiminkan/Kakan, excluding closed Ankan)
+    if melds.len() == 4 && melds.iter().all(|m| m.opened) {
+        push(LocalYakuId::Shiiaruraotai, "古役 1番");
+    }
+
+    // Uumenchii (五门齐): all 5 categories present (Man, Pin, Sou, Wind, Dragon) — exclude Kokushi
+    if !matches!(decomp, HandDecomp::Kokushi { .. }) {
+        let has_man = all_counts[0..9].iter().any(|&c| c > 0);
+        let has_dragon = all_counts[31..34].iter().any(|&c| c > 0);
+        if has_man && has_pin && has_sou && has_wind && has_dragon {
+            push(LocalYakuId::Uumenchii, "古役 2番");
+        }
+    }
+
+    // ==================== Category 1B: Standard-Decomp Local Yaku ====================
+    if let HandDecomp::Standard(sd) = decomp {
+        let mut shuntsu: Vec<Tile34> = Vec::with_capacity(4);
+        let mut triplets: Vec<Tile34> = Vec::with_capacity(4);
+        for g in &sd.groups {
+            match g.kind {
+                GroupKind::Shuntsu(base) => shuntsu.push(base),
+                GroupKind::Koutsu(t) | GroupKind::Kantsu(t) => triplets.push(t),
+            }
+        }
+
+        // Isshoku Sanjun (一色三同顺): 3 identical sequences
+        if shuntsu.len() >= 3 {
+            let mut s_sorted = shuntsu.clone();
+            s_sorted.sort_unstable();
+            let has_triple_seq = s_sorted.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+            if has_triple_seq {
+                push(
+                    LocalYakuId::IsshokuSanjun,
+                    if is_open { "古役 2番" } else { "古役 3番" },
+                );
+            }
+        }
+
+        // Suurenkou (四连刻) & Sanrenkou (三连刻): 4 or 3 consecutive suited triplets/kans
+        let mut is_suurenkou = false;
+        if triplets.len() >= 3 {
+            for suit_base in [0u8, 9, 18] {
+                let mut mask = 0u16;
+                for &t in &triplets {
+                    if t.raw() >= suit_base && t.raw() < suit_base + 9 {
+                        mask |= 1u16 << (t.raw() - suit_base);
+                    }
+                }
+                if (0..=5u8).any(|start| ((mask >> start) & 0b1111) == 0b1111) {
+                    is_suurenkou = true;
+                    break;
+                }
+            }
+            if is_suurenkou {
+                push(LocalYakuId::Suurenkou, "古役满");
+            } else {
+                let mut is_sanrenkou = false;
+                for suit_base in [0u8, 9, 18] {
+                    let mut mask = 0u16;
+                    for &t in &triplets {
+                        if t.raw() >= suit_base && t.raw() < suit_base + 9 {
+                            mask |= 1u16 << (t.raw() - suit_base);
+                        }
+                    }
+                    if (0..=6u8).any(|start| ((mask >> start) & 0b111) == 0b111) {
+                        is_sanrenkou = true;
+                        break;
+                    }
+                }
+                if is_sanrenkou {
+                    push(LocalYakuId::Sanrenkou, "古役 2番");
+                }
+            }
+        }
+
+        // Hyakumangoku (百万石): pure Manzu + logical 14-tile face value sum >= 100
+        if all_counts[9..34].iter().all(|&c| c == 0) {
+            let mut total_val: u32 = sd.pair.number().unwrap_or(0) as u32 * 2;
+            for g in &sd.groups {
+                total_val += match g.kind {
+                    GroupKind::Shuntsu(b) => {
+                        let n = b.number().unwrap_or(0) as u32;
+                        n + (n + 1) + (n + 2)
+                    }
+                    GroupKind::Koutsu(t) | GroupKind::Kantsu(t) => {
+                        t.number().unwrap_or(0) as u32 * 3
+                    }
+                };
+            }
+            if total_val >= 100 {
+                push(LocalYakuId::Hyakumangoku, "古役满");
+            }
+        }
+
+        // Touhoku Shinkansen (东北新干线): Ittsu + East & North as remaining triplet/kan and pair
+        let has_ittsu = [0u8, 9, 18].iter().any(|&suit_base| {
+            let has_off = |off: u8| shuntsu.iter().any(|t| t.raw() == suit_base + off);
+            has_off(0) && has_off(3) && has_off(6)
+        });
+        if has_ittsu && triplets.len() == 1 {
+            let trip_raw = triplets[0].raw();
+            let pair_raw = sd.pair.raw();
+            if (trip_raw == 27 && pair_raw == 30) || (trip_raw == 30 && pair_raw == 27) {
+                push(LocalYakuId::TouhokuShinkansen, "古役满");
+            }
+        }
+
+        // Kinmonkyou (金门桥): 4 sequences of 123 + 345 + 567 + 789 in one suit
+        if shuntsu.len() == 4 {
+            let is_kinmon = [0u8, 9, 18].iter().any(|&suit_base| {
+                let mut s_raws: Vec<u8> = shuntsu.iter().map(|t| t.raw()).collect();
+                s_raws.sort_unstable();
+                s_raws == vec![suit_base, suit_base + 2, suit_base + 4, suit_base + 6]
+            });
+            if is_kinmon {
+                push(LocalYakuId::Kinmonkyou, "古役满");
+            }
+        }
+    }
+
+    // Tanhon (断红): zero red-ink tiles (only 248p, 23468s, E, S, W, N, P, F)
+    // Suppress when Ryuuiisou or Kuroiisou already covers a strictly narrower subset.
+    let is_ryuuiisou =
+        (0..34u8).all(|t| all_counts[t as usize] == 0 || Tile34::from_raw_unchecked(t).is_green());
+    if !is_ryuuiisou && !is_kuroiisou {
+        let is_tanhon = (0..34).all(|t| {
+            all_counts[t] == 0
+                || matches!(
+                    t,
+                    10 | 12 | 16 | 19 | 20 | 21 | 23 | 25 | 27 | 28 | 29 | 30 | 31 | 32
+                )
+        });
+        if is_tanhon {
+            push(LocalYakuId::Tanhon, "古役 2番");
+        }
+    }
+
+    // Show local yakuman badges before regular local yaku
+    out.sort_by_key(|e| (!e.is_yakuman, e.yaku.id()));
+    out
 }

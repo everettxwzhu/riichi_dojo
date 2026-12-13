@@ -1099,6 +1099,16 @@ class GameSession:
                 {"name": item["name"], "han": int(item["han"]), "is_dora": bool(item["is_dora"])}
                 for item in sc.get("yaku_items", [])
             ]
+            local_yaku_items = [
+                {
+                    "id": int(item["id"]),
+                    "name": str(item["name"]),
+                    "han_label": str(item.get("han_label", "")),
+                    "is_yakuman": bool(item.get("is_yakuman", False)),
+                    "description": str(item.get("description", "")),
+                }
+                for item in sc.get("local_yaku_items", [])
+            ]
 
             winners.append(
                 WinnerDetail(
@@ -1119,6 +1129,7 @@ class GameSession:
                     score_text=score_text,
                     tier_label=tier_label,
                     yaku=yaku_items,
+                    local_yaku=local_yaku_items,
                     yakuman=yakuman,
                     dora_indicators=dora_strs,
                     ura_dora_indicators=ura_strs,

@@ -506,6 +506,52 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                       </div>
                     )}
 
+                    {/* Optional Local Yaku (古役) Display Strip — informational only, NOT counted in score */}
+                    {w.local_yaku && w.local_yaku.length > 0 && (
+                      <div className="rounded-lg bg-gradient-to-r from-violet-950/65 via-fuchsia-950/40 to-amber-950/35 border border-violet-400/45 px-3.5 py-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-violet-200">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                            达成古役彩蛋
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-black/35 border border-violet-300/30 text-violet-200/80">
+                            仅展示 · 不参与计番算点
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {w.local_yaku.map((ly) => (
+                            <div
+                              key={ly.id}
+                              title={ly.description}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs ${
+                                ly.is_yakuman
+                                  ? 'bg-amber-500/20 border-amber-300/60 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.2)]'
+                                  : 'bg-violet-500/20 border-violet-300/50 text-violet-100'
+                              }`}
+                            >
+                              <span className="font-black">{ly.name}</span>
+                              {ly.han_label && (
+                                <span
+                                  className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                                    ly.is_yakuman
+                                      ? 'bg-amber-400/25 text-amber-200 font-bold'
+                                      : 'bg-violet-400/25 text-violet-200'
+                                  }`}
+                                >
+                                  {ly.han_label}
+                                </span>
+                              )}
+                              {ly.description && (
+                                <span className="text-[10px] text-stone-300/85 hidden sm:inline">
+                                  · {ly.description}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Bold Tenhou Han / Fu / Tier / Points Total Strip */}
                     <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-emerald-950/80 via-[#0e2720] to-amber-950/50 border border-amber-500/40 rounded-xl px-4 py-3">
                       <div className="flex items-center gap-3">

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::agari::{GroupKind, HandDecomp, Meld, StandardDecomp, WaitType, decompose_winning_hand};
 use crate::rule::RuleConfig;
 use crate::tile::{Tile136, Wind, tiles_to_counts34};
-use crate::yaku::{WinConditions, YakuEntry, evaluate_yaku};
+use crate::yaku::{WinConditions, YakuEntry, evaluate_local_yaku, evaluate_yaku};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScoreYakuItem {
@@ -11,6 +11,15 @@ pub struct ScoreYakuItem {
     pub name: String,
     pub han: u16,
     pub is_dora: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalYakuItem {
+    pub id: u8,
+    pub name: String,
+    pub han_label: String,
+    pub is_yakuman: bool,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +31,8 @@ pub struct ScoreResult {
     pub yakuman_mult: u8,
     pub yaku_ids: Vec<u8>,
     pub yaku_items: Vec<ScoreYakuItem>,
+    #[serde(default)]
+    pub local_yaku_items: Vec<LocalYakuItem>,
     pub ron_agari: i32,
     pub tsumo_agari_ko: i32,
     pub tsumo_agari_oya: i32,
@@ -38,6 +49,7 @@ impl ScoreResult {
             yakuman_mult: 0,
             yaku_ids: Vec::new(),
             yaku_items: Vec::new(),
+            local_yaku_items: Vec::new(),
             ron_agari: 0,
             tsumo_agari_ko: 0,
             tsumo_agari_oya: 0,
@@ -195,6 +207,7 @@ fn build_score_result(
         yakuman_mult,
         yaku_ids,
         yaku_items,
+        local_yaku_items: Vec::new(),
         ron_agari,
         tsumo_agari_ko: tsumo_ko,
         tsumo_agari_oya: tsumo_oya,
@@ -237,9 +250,9 @@ pub fn evaluate_hand(
 
     let is_open = melds.iter().any(|m| m.opened);
     let is_oya = (cond.seat_wind % 4) == 0;
-    let mut best: Option<ScoreResult> = None;
+    let mut best: Option<(ScoreResult, usize)> = None;
 
-    for decomp in &decomps {
+    for (d_idx, decomp) in decomps.iter().enumerate() {
         let Some(eval) = evaluate_yaku(
             decomp,
             &closed_counts,
@@ -278,17 +291,33 @@ pub fn evaluate_hand(
 
         let is_better = match &best {
             None => true,
-            Some(prev) => {
+            Some((prev, _)) => {
                 (candidate.base_points, candidate.han, candidate.fu)
                     > (prev.base_points, prev.han, prev.fu)
             }
         };
         if is_better {
-            best = Some(candidate);
+            best = Some((candidate, d_idx));
         }
     }
 
-    best.unwrap_or_else(ScoreResult::no_win)
+    match best {
+        Some((mut res, best_idx)) => {
+            res.local_yaku_items =
+                evaluate_local_yaku(&decomps[best_idx], &closed_counts, melds, cond)
+                    .into_iter()
+                    .map(|e| LocalYakuItem {
+                        id: e.yaku.id(),
+                        name: e.yaku.name_zh().to_string(),
+                        han_label: e.han_label.to_string(),
+                        is_yakuman: e.is_yakuman,
+                        description: e.yaku.description_zh().to_string(),
+                    })
+                    .collect();
+            res
+        }
+        None => ScoreResult::no_win(),
+    }
 }
 
 /// Fast check whether a hand has at least one valid yaku (used for Ron/Tsumo legality).
@@ -457,5 +486,196 @@ mod tests {
         assert!(res.is_win);
         assert!(res.yaku_ids.contains(&28)); // Ryanpeikou chosen over Chiitoitsu!
         assert!(!res.yaku_ids.contains(&25));
+    }
+
+    #[test]
+    fn test_local_yaku_display_only_and_patterns() {
+        let rule = RuleConfig::tenhou("4p-red-east");
+        let cond_ron = WinConditions {
+            seat_wind: 1,
+            round_wind: 0,
+            ..Default::default()
+        };
+
+        // 1. Local yaku alone MUST NOT grant a win! (Open hand with 五门齐, no standard yaku)
+        let open_m = Meld {
+            meld_type: MeldType::Chi,
+            tiles: parse_hand_136("123m").unwrap(),
+            called_tile: Some("1m".parse().unwrap()),
+            from_who: Some(0),
+            opened: true,
+        };
+        let hand_no_std = parse_hand_136("456p789s333z5z").unwrap();
+        let res_no_win = evaluate_hand(
+            &hand_no_std,
+            &[open_m.clone()],
+            "P".parse().unwrap(),
+            &[],
+            &[],
+            &cond_ron,
+            &rule,
+        );
+        assert!(!res_no_win.is_win, "Local yaku Uumenchii must NOT enable winning without standard yaku");
+
+        // Same 五门齐 hand WITH Tsumo? Still open -> use White triplet 555z + West pair 33z -> Yakuhai (1 han) + display 五门齐!
+        let hand_uumen = parse_hand_136("456p789s555z3z").unwrap();
+        let res_uumen = evaluate_hand(
+            &hand_uumen,
+            &[open_m],
+            "W".parse().unwrap(),
+            &[],
+            &[],
+            &cond_ron,
+            &rule,
+        );
+        assert!(res_uumen.is_win);
+        assert_eq!(res_uumen.han, 1); // ONLY Yakuhai counts!
+        assert!(res_uumen.local_yaku_items.iter().any(|y| y.name == "五门齐"));
+
+        // 2. 大车轮 (22334455667788p) -> scores as standard Chinitsu+Ryanpeikou+Tanyao+Pinfu (11 han Sanbaiman), NOT yakuman!
+        let hand_dsh = parse_hand_136("2233445566778p").unwrap();
+        let res_dsh = evaluate_hand(
+            &hand_dsh,
+            &[],
+            "8p".parse().unwrap(),
+            &[],
+            &[],
+            &cond_ron,
+            &rule,
+        );
+        assert!(res_dsh.is_win);
+        assert!(!res_dsh.yakuman, "Daisharin must NOT change scoring to yakuman");
+        assert!(res_dsh.local_yaku_items.iter().any(|y| y.name == "大车轮" && y.is_yakuman));
+
+        // 3. 大七星 (7 distinct honor pairs -> standard Tsuuiisou + display 大七星)
+        let hand_dcs = parse_hand_136("1122334455667z").unwrap();
+        let res_dcs = evaluate_hand(&hand_dcs, &[], "C".parse().unwrap(), &[], &[], &cond_ron, &rule);
+        assert!(res_dcs.is_win);
+        assert!(res_dcs.local_yaku_items.iter().any(|y| y.name == "大七星"));
+
+        // 4. 四连刻 + 百万石 (999m 888m 777m 666m 55m, Tsumo -> standard Suuankou + display 四连刻 & 百万石!)
+        let hand_4rk = parse_hand_136("6667778889995m").unwrap();
+        let res_4rk = evaluate_hand(
+            &hand_4rk,
+            &[],
+            "5m".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions { tsumo: true, seat_wind: 1, round_wind: 0, ..Default::default() },
+            &rule,
+        );
+        assert!(res_4rk.is_win);
+        assert!(res_4rk.local_yaku_items.iter().any(|y| y.name == "四连刻"));
+        assert!(res_4rk.local_yaku_items.iter().any(|y| y.name == "百万石"));
+        assert!(!res_4rk.local_yaku_items.iter().any(|y| y.name == "三连刻")); // Superseded by 四连刻
+
+        // 5. 红一点 (234s 666s 888s 777z 22s -> standard Honitsu+Chun+Toitoi? Wait 234s is seq -> Honitsu+Chun)
+        let hand_ry = parse_hand_136("234666888s777z2s").unwrap();
+        let res_ry = evaluate_hand(&hand_ry, &[], "2s".parse().unwrap(), &[], &[], &cond_ron, &rule);
+        assert!(res_ry.is_win);
+        assert!(res_ry.local_yaku_items.iter().any(|y| y.name == "红一点"));
+
+        // 6. 红孔雀 (111555777999s 77z, Tsumo)
+        let hand_rk = parse_hand_136("111555777999s7z").unwrap();
+        let res_rk = evaluate_hand(
+            &hand_rk,
+            &[],
+            "C".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions { tsumo: true, seat_wind: 1, round_wind: 0, ..Default::default() },
+            &rule,
+        );
+        assert!(res_rk.is_win);
+        assert!(res_rk.local_yaku_items.iter().any(|y| y.name == "红孔雀"));
+
+        // 7. 黑一色 (222444888p 111z 22z, Tsumo)
+        let hand_ki = parse_hand_136("222444888p1112z").unwrap();
+        let res_ki = evaluate_hand(
+            &hand_ki,
+            &[],
+            "S".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions { tsumo: true, seat_wind: 1, round_wind: 0, ..Default::default() },
+            &rule,
+        );
+        assert!(res_ki.is_win);
+        assert!(res_ki.local_yaku_items.iter().any(|y| y.name == "黑一色"));
+        assert!(!res_ki.local_yaku_items.iter().any(|y| y.name == "断红")); // Suppressed under 黑一色
+
+        // 8. 东北新干线 (123456789m 111z 44z)
+        let hand_th = parse_hand_136("123456789m1114z").unwrap();
+        let res_th = evaluate_hand(&hand_th, &[], "N".parse().unwrap(), &[], &[], &cond_ron, &rule);
+        assert!(res_th.is_win);
+        assert!(res_th.local_yaku_items.iter().any(|y| y.name == "东北新干线"));
+
+        // 9. 金门桥 (123p 345p 567p 789p 55m)
+        let hand_km = parse_hand_136("123345567789p5m").unwrap();
+        let res_km = evaluate_hand(
+            &hand_km,
+            &[],
+            "5m".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions { tsumo: true, seat_wind: 1, round_wind: 0, ..Default::default() },
+            &rule,
+        );
+        assert!(res_km.is_win);
+        assert!(res_km.local_yaku_items.iter().any(|y| y.name == "金门桥"));
+
+        // 10. 燕返 + 杠振 + 人和 + 石上三年 + 八连庄 + 一色三同顺
+        let hand_3s = parse_hand_136("222333444m567p8s").unwrap();
+        let open_chi = Meld {
+            meld_type: MeldType::Chi,
+            tiles: parse_hand_136("234m").unwrap(),
+            called_tile: Some("2m".parse().unwrap()),
+            from_who: Some(0),
+            opened: true,
+        };
+        let hand_3s_open = parse_hand_136("223344m567p8s").unwrap();
+        let res_3s = evaluate_hand(
+            &hand_3s_open,
+            &[open_chi],
+            "8s".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions {
+                seat_wind: 0,
+                round_wind: 0,
+                tsubamegaeshi: true,
+                kanburi: true,
+                paarenchan: true,
+                ..Default::default()
+            },
+            &rule,
+        );
+        let _ = hand_3s;
+        assert!(res_3s.is_win);
+        let names: Vec<&str> = res_3s.local_yaku_items.iter().map(|y| y.name.as_str()).collect();
+        assert!(names.contains(&"一色三同顺"));
+        assert!(names.contains(&"燕返"));
+        assert!(names.contains(&"杠振"));
+        assert!(names.contains(&"八连庄"));
+
+        // 石上三年 (double_riichi + haitei)
+        let res_3y = evaluate_hand(
+            &parse_hand_136("234m456p678s23p55s").unwrap(),
+            &[],
+            "4p".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions {
+                tsumo: true,
+                double_riichi: true,
+                haitei: true,
+                seat_wind: 1,
+                round_wind: 0,
+                ..Default::default()
+            },
+            &rule,
+        );
+        assert!(res_3y.is_win);
+        assert!(res_3y.local_yaku_items.iter().any(|y| y.name == "石上三年"));
     }
 }

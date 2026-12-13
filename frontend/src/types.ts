@@ -150,6 +150,13 @@ export interface WinnerDetail {
   score_text: string;
   tier_label: string;
   yaku: { name: string; han?: number; is_dora?: boolean; jp?: string }[];
+  local_yaku?: {
+    id: number;
+    name: string;
+    han_label: string;
+    is_yakuman: boolean;
+    description: string;
+  }[];
   yakuman: boolean;
   dora_indicators: string[];
   ura_dora_indicators: string[];

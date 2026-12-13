@@ -511,6 +511,9 @@ impl PyScoreResult {
     fn yaku_items_json(&self) -> String {
         serde_json::to_string(&self.inner.yaku_items).unwrap_or_else(|_| "[]".to_string())
     }
+    fn local_yaku_items_json(&self) -> String {
+        serde_json::to_string(&self.inner.local_yaku_items).unwrap_or_else(|_| "[]".to_string())
+    }
 }
 
 #[pyclass(name = "RiichiEnv")]
@@ -884,6 +887,10 @@ fn compute_discard_hints(
     chiihou=false,
     seat_wind=0,
     round_wind=0,
+    renhou=false,
+    tsubamegaeshi=false,
+    kanburi=false,
+    paarenchan=false,
     rule=None,
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -905,6 +912,10 @@ fn evaluate_hand(
     chiihou: bool,
     seat_wind: u8,
     round_wind: u8,
+    renhou: bool,
+    tsubamegaeshi: bool,
+    kanburi: bool,
+    paarenchan: bool,
     rule: Option<PyRuleConfig>,
 ) -> PyResult<PyScoreResult> {
     let parse_vec = |vs: Vec<u8>| -> PyResult<Vec<Tile136>> {
@@ -930,6 +941,10 @@ fn evaluate_hand(
         chiihou,
         seat_wind,
         round_wind,
+        renhou,
+        tsubamegaeshi,
+        kanburi,
+        paarenchan,
     };
     let cfg = rule
         .map(|r| r.inner)
