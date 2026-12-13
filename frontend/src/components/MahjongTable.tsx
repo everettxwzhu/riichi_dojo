@@ -489,9 +489,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
       >
         <div className={`relative w-full h-full ${isPlayingWinAnim ? 'win-impact-shake' : ''}`}>
         {/* === TOP-LEFT CLASSIC TENHOU INFO PLAQUE (Dora + Sticks + Optional Helper) === */}
-        <div className="absolute top-[10px] left-[12px] z-20 flex flex-col gap-1.5">
-          <div className="bg-[#081c17]/90 border border-[#245c4e]/75 rounded-lg px-2.5 py-2 shadow-lg">
-            <div className="flex items-center justify-between text-[11px] text-emerald-200/80 mb-1.5">
+        <div className="absolute top-[10px] left-[12px] z-20 flex flex-col items-start gap-1">
+          <div className="bg-[#081c17]/90 border border-[#245c4e]/75 rounded-lg px-2.5 py-1.5 shadow-lg">
+            <div className="flex items-center justify-between text-[11px] text-emerald-200/80 mb-1">
               <span className="font-semibold tracking-wide">宝牌指示</span>
               {modeLabel && <span className="text-stone-400">{modeLabel}</span>}
             </div>
@@ -500,7 +500,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                 <TileSvg key={slot} pai={doraIndicators[slot] || 'back'} size="sm" />
               ))}
             </div>
-            <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-white/10 text-[11px] text-stone-300 font-mono">
+            <div className="flex items-center justify-between mt-1 pt-1 border-t border-white/10 text-[11px] text-stone-300 font-mono">
               <span className="inline-flex items-center gap-1" title="立直供托棒（1000点）">
                 <span className="w-2.5 h-2.5 rounded-full bg-red-500 border border-white/60 inline-block" />
                 供托 ×{riichiSticks}
@@ -513,49 +513,119 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
 
           {/* Shanten & Waits ONLY shown when showHelpers is true (hidden in Pure Play!) */}
-          {showHelpers && status === 'playing' && (
-            <div className="bg-[#081c17]/85 border border-emerald-500/35 rounded-lg px-2.5 py-1.5 text-xs flex flex-wrap items-center gap-1.5 max-w-[208px]">
-              <span
-                className={`font-bold ${
-                  isTenpai ? 'text-amber-300' : shanten <= 1 ? 'text-emerald-300' : 'text-stone-200'
-                }`}
+          {/* Expands cleanly horizontally up to 380px (staying strictly above Left hand y=180 & nameplate y=230) */}
+          {showHelpers && status === 'playing' && (() => {
+            const totalRem = waits.reduce((acc, w) => acc + (w.remaining || 0), 0);
+            const isMultiWait = isTenpai && waits.length > 6;
+            return (
+              <div
+                className={`bg-[#081c17]/92 border rounded-lg px-2 py-1 text-xs shadow-xl ${
+                  isTenpai ? 'border-amber-400/50' : 'border-emerald-500/35'
+                } ${isMultiWait ? 'max-w-[382px]' : 'max-w-[360px]'}`}
               >
-                {isTenpai ? '听牌' : `${shanten}向听`}
-              </span>
-              {waits.length > 0 && isTenpai && (
-                <div className="flex flex-wrap items-center gap-1 border-l border-white/15 pl-1.5">
-                  {waits.slice(0, 6).map((w) => (
-                    <span
-                      key={w.tile}
-                      className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 ${
-                        w.in_discards
-                          ? 'bg-red-500/30 ring-1 ring-red-400/80'
-                          : w.ron_has_yaku === false
-                            ? 'bg-amber-500/25 ring-1 ring-amber-400/70'
-                            : 'bg-white/10'
-                      }`}
-                      title={
-                        w.in_discards
-                          ? `${TILE_ZH[w.tile] || w.tile}：已切出（舍牌振听）`
-                          : w.ron_has_yaku === false
-                            ? `${TILE_ZH[w.tile] || w.tile}：荣和无役`
-                            : `${TILE_ZH[w.tile] || w.tile}：余 ${w.remaining} 枚`
-                      }
-                    >
-                      <TileSvg pai={w.tile} size="xs" />
-                      <span className="text-[10px] text-amber-200 font-mono">{w.remaining}</span>
-                      {w.in_discards && (
-                        <span className="text-[9px] font-black text-red-200 bg-red-600/80 rounded px-0.5">振</span>
-                      )}
-                      {!w.in_discards && w.ron_has_yaku === false && (
-                        <span className="text-[9px] font-bold text-amber-950 bg-amber-300 rounded px-0.5">无役</span>
-                      )}
+                <div className="flex items-center gap-1.5 leading-none">
+                  <span
+                    className={`font-bold ${
+                      isTenpai ? 'text-amber-300' : shanten <= 1 ? 'text-emerald-300' : 'text-stone-200'
+                    }`}
+                  >
+                    {isTenpai ? '听牌' : `${shanten}向听`}
+                  </span>
+                  {isTenpai && waits.length > 0 && (
+                    <span className="text-[10px] font-mono text-stone-300">
+                      {waits.length}面 · 余<b className="text-amber-200">{totalRem}</b>枚
                     </span>
-                  ))}
+                  )}
+                  {isTenpai && waits.length === 13 && (
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-400 text-stone-950">
+                      十三面听
+                    </span>
+                  )}
+                  {isTenpai && waits.length === 9 && (
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-400/90 text-stone-950">
+                      九面听
+                    </span>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
+
+                {waits.length > 0 && isTenpai && (
+                  <div
+                    className={`mt-1 flex items-end ${
+                      isMultiWait ? 'flex-nowrap gap-[2px]' : 'flex-wrap gap-1'
+                    }`}
+                  >
+                    {waits.map((w) => {
+                      const tip = w.in_discards
+                        ? `${TILE_ZH[w.tile] || w.tile}：已切出（舍牌振听）· 余 ${w.remaining} 枚`
+                        : w.ron_has_yaku === false
+                          ? `${TILE_ZH[w.tile] || w.tile}：荣和无役 · 余 ${w.remaining} 枚`
+                          : `${TILE_ZH[w.tile] || w.tile}：余 ${w.remaining} 枚`;
+                      if (isMultiWait) {
+                        return (
+                          <div
+                            key={w.tile}
+                            title={tip}
+                            className={`flex flex-col items-center rounded px-[1.5px] pt-[1.5px] pb-[1px] ${
+                              w.in_discards
+                                ? 'bg-red-500/35 ring-1 ring-red-400/85'
+                                : w.ron_has_yaku === false
+                                  ? 'bg-amber-500/25 ring-1 ring-amber-400/75'
+                                  : 'bg-white/8'
+                            }`}
+                          >
+                            <TileSvg pai={w.tile} size="xxs" dimmed={w.remaining === 0} />
+                            <span
+                              className={`text-[9px] leading-none font-mono font-bold mt-[1.5px] ${
+                                w.remaining === 0
+                                  ? 'text-stone-500'
+                                  : w.in_discards
+                                    ? 'text-red-200'
+                                    : 'text-amber-200'
+                              }`}
+                            >
+                              {w.remaining}
+                            </span>
+                          </div>
+                        );
+                      }
+                      return (
+                        <span
+                          key={w.tile}
+                          title={tip}
+                          className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 ${
+                            w.in_discards
+                              ? 'bg-red-500/30 ring-1 ring-red-400/80'
+                              : w.ron_has_yaku === false
+                                ? 'bg-amber-500/25 ring-1 ring-amber-400/70'
+                                : 'bg-white/10'
+                          }`}
+                        >
+                          <TileSvg pai={w.tile} size="xs" dimmed={w.remaining === 0} />
+                          <span
+                            className={`text-[10px] font-mono ${
+                              w.remaining === 0 ? 'text-stone-500' : 'text-amber-200'
+                            }`}
+                          >
+                            {w.remaining}
+                          </span>
+                          {w.in_discards && (
+                            <span className="text-[9px] font-black text-red-200 bg-red-600/80 rounded px-0.5">
+                              振
+                            </span>
+                          )}
+                          {!w.in_discards && w.ron_has_yaku === false && (
+                            <span className="text-[9px] font-bold text-amber-950 bg-amber-300 rounded px-0.5">
+                              无役
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {caption && (
             <div className="bg-[#081c17]/90 border border-emerald-400/35 rounded-lg px-2.5 py-1.5 text-xs text-emerald-100 max-w-[208px]">
@@ -1174,17 +1244,24 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   片听无役
                 </span>
               )}
-              {hoveredHint.waits.length > 0 && (
-                <div className="flex items-center gap-1 ml-1">
-                  {hoveredHint.waits.slice(0, 7).map((w) => (
-                    <span key={w.tile} className="inline-flex items-center gap-0.5 bg-white/10 px-1 rounded">
-                      <TileSvg pai={w.tile} size="xs" />
-                      <span className="text-[10px] font-mono text-amber-200">{w.remaining}</span>
-                    </span>
-                  ))}
-                  {hoveredHint.waits.length > 7 && <span className="text-stone-400">…</span>}
-                </div>
-              )}
+              {hoveredHint.waits.length > 0 && (() => {
+                const maxShow = hoveredHint.is_tenpai ? hoveredHint.waits.length : 13;
+                const shown = hoveredHint.waits.slice(0, maxShow);
+                const useMini = shown.length > 7;
+                return (
+                  <div className="flex items-center gap-1 ml-1">
+                    {shown.map((w) => (
+                      <span key={w.tile} className="inline-flex items-center gap-0.5 bg-white/10 px-1 rounded">
+                        <TileSvg pai={w.tile} size={useMini ? 'xxs' : 'xs'} dimmed={w.remaining === 0} />
+                        <span className="text-[10px] font-mono text-amber-200">{w.remaining}</span>
+                      </span>
+                    ))}
+                    {hoveredHint.waits.length > maxShow && (
+                      <span className="text-stone-400 text-[10px]">+{hoveredHint.waits.length - maxShow}种</span>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}

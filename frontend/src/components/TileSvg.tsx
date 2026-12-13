@@ -2,7 +2,7 @@ import React from 'react';
 
 interface TileSvgProps {
   pai: string; // '1m'..'9m', '5mr', '1p'..'9p', '5pr', '1s'..'9s', '5sr', 'E','S','W','N','P','F','C', or 'back'
-  size?: 'xs' | 'meld' | 'sm' | 'river' | 'md' | 'lg' | 'hand';
+  size?: 'xxs' | 'xs' | 'meld' | 'sm' | 'river' | 'md' | 'lg' | 'hand';
   rotated?: boolean;
   dimmed?: boolean;
   highlight?: 'none' | 'coach' | 'riichi' | 'last' | 'selected';
@@ -10,6 +10,7 @@ interface TileSvgProps {
 }
 
 const SIZE_MAP = {
+  xxs: { w: 22, h: 30, r: 2.5, rim: 1.5 },
   xs: { w: 24, h: 33, r: 3, rim: 2 },
   meld: { w: 31, h: 42, r: 3.5, rim: 2.5 },
   sm: { w: 34, h: 46, r: 4, rim: 2.5 },
@@ -78,7 +79,7 @@ export const TileSvg: React.FC<TileSvgProps> = React.memo(
               alt={pai}
               draggable={false}
               className="w-full h-full object-contain pointer-events-none"
-              style={{ padding: size === 'xs' ? 1 : 2 }}
+              style={{ padding: size === 'xs' || size === 'xxs' ? 1 : 2 }}
             />
           )
         )}
