@@ -51,19 +51,21 @@ export const HanchanScoreChart: React.FC<HanchanScoreChartProps> = ({
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const allVals: number[] = [startScore, returnScore];
+  const allVals: number[] = [startScore];
   for (const pt of validPoints) {
     for (const s of pt.scores) allVals.push(s);
   }
   const rawMin = Math.min(...allVals);
   const rawMax = Math.max(...allVals);
-  const yMin = Math.floor((rawMin - 3000) / 5000) * 5000;
-  const yMax = Math.ceil((rawMax + 3000) / 5000) * 5000;
+  // Anchor grid ticks cleanly on startScore (25k for M-League/Tenhou/Majsoul, 30k for Saikouisen/JPML)
+  const yMin = startScore + Math.floor((rawMin - startScore - 3000) / 5000) * 5000;
+  const yMax = startScore + Math.ceil((rawMax - startScore + 3000) / 5000) * 5000;
   const ySpan = Math.max(10000, yMax - yMin);
 
   const stepVal = ySpan <= 30000 ? 5000 : ySpan <= 70000 ? 10000 : 20000;
+  const firstOffset = Math.ceil((yMin - startScore) / stepVal) * stepVal;
   const gridTicks: number[] = [];
-  for (let v = Math.ceil(yMin / stepVal) * stepVal; v <= yMax; v += stepVal) {
+  for (let v = startScore + firstOffset; v <= yMax; v += stepVal) {
     gridTicks.push(v);
   }
 
@@ -102,7 +104,8 @@ export const HanchanScoreChart: React.FC<HanchanScoreChartProps> = ({
           </span>
         ) : (
           <span className="text-[10px] font-mono text-stone-400">
-            虚线：返点 {returnScore.toLocaleString()}
+            虚线：原点 {startScore.toLocaleString()}
+            {returnScore !== startScore ? ` · 返点 ${returnScore.toLocaleString()}` : ''}
           </span>
         )}
       </div>
@@ -169,10 +172,10 @@ export const HanchanScoreChart: React.FC<HanchanScoreChartProps> = ({
           className="w-full h-auto block select-none"
           onMouseLeave={() => setHoverIdx(null)}
         >
-          {/* Horizontal grid lines */}
+          {/* Horizontal grid lines (anchored on startScore: 25k for M-League, 30k for Saikouisen/JPML) */}
           {gridTicks.map((v) => {
             const y = yFor(v);
-            const isReturn = v === returnScore;
+            const isBase = v === startScore;
             const isZero = v === 0;
             return (
               <g key={v}>
@@ -182,14 +185,14 @@ export const HanchanScoreChart: React.FC<HanchanScoreChartProps> = ({
                   y1={y}
                   y2={y}
                   stroke={
-                    isReturn
-                      ? 'rgba(251,191,36,0.45)'
+                    isBase
+                      ? 'rgba(251,191,36,0.52)'
                       : isZero
                         ? 'rgba(248,113,113,0.45)'
                         : 'rgba(255,255,255,0.08)'
                   }
-                  strokeWidth={isReturn || isZero ? 1.2 : 1}
-                  strokeDasharray={isReturn ? '5 3' : isZero ? '3 3' : undefined}
+                  strokeWidth={isBase || isZero ? 1.25 : 1}
+                  strokeDasharray={isBase ? '5 3' : isZero ? '3 3' : undefined}
                 />
                 <text
                   x={padL - 7}
@@ -197,8 +200,8 @@ export const HanchanScoreChart: React.FC<HanchanScoreChartProps> = ({
                   textAnchor="end"
                   fontSize="9.5"
                   fontFamily="ui-monospace, SFMono-Regular, monospace"
-                  fill={isReturn ? '#fcd34d' : isZero ? '#fca5a5' : '#9ca3af'}
-                  fontWeight={isReturn ? 700 : 400}
+                  fill={isBase ? '#fcd34d' : isZero ? '#fca5a5' : '#9ca3af'}
+                  fontWeight={isBase ? 700 : 400}
                 >
                   {v === 0 ? '0' : `${(v / 1000).toFixed(0)}k`}
                 </text>
@@ -206,16 +209,16 @@ export const HanchanScoreChart: React.FC<HanchanScoreChartProps> = ({
             );
           })}
 
-          {/* Ensure returnScore dashed line renders even if not on a gridTick */}
-          {!gridTicks.includes(returnScore) && (
+          {/* Show subtle 0-point line when negative scores appear and 0 isn't on a gridTick */}
+          {yMin <= 0 && yMax >= 0 && !gridTicks.includes(0) && (
             <line
               x1={padL}
               x2={W - padR}
-              y1={yFor(returnScore)}
-              y2={yFor(returnScore)}
-              stroke="rgba(251,191,36,0.45)"
-              strokeWidth={1.2}
-              strokeDasharray="5 3"
+              y1={yFor(0)}
+              y2={yFor(0)}
+              stroke="rgba(248,113,113,0.45)"
+              strokeWidth={1.1}
+              strokeDasharray="3 3"
             />
           )}
 
