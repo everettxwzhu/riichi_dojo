@@ -1072,6 +1072,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   <TileSvg
                     pai={tile.pai}
                     size={bottomHandSize}
+                    dimmed={dimmedUnplayable}
                     highlight={isCoachBest ? 'coach' : 'none'}
                   />
                 </button>
@@ -1088,6 +1089,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                     canDiscard &&
                     discardActionByTid.has(tile.tid);
                   const isCoachBest = clickable && coachBestPai === tile.pai;
+                  const dimmedUnplayable = status === 'playing' && canDiscard && !clickable;
                   return (
                     <button
                       type="button"
@@ -1097,7 +1099,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                       onMouseLeave={() => setHoveredTile(null)}
                       className={`relative p-0 bg-transparent border-0 ${
                         clickable ? 'tile-hoverable cursor-pointer' : 'cursor-default'
-                      }`}
+                      } ${dimmedUnplayable ? 'opacity-45' : ''}`}
                     >
                       {isCoachBest && (
                         <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[11px] font-extrabold bg-emerald-400 text-stone-950 px-1.5 py-0.2 rounded-full shadow-md">
@@ -1107,6 +1109,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                       <TileSvg
                         pai={tile.pai}
                         size={bottomHandSize}
+                        dimmed={dimmedUnplayable}
                         highlight={isCoachBest ? 'coach' : 'none'}
                       />
                     </button>
