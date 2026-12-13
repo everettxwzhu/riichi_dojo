@@ -1137,6 +1137,17 @@ class GameSession:
             for p in range(4)
         ]
 
+        honba_deltas = [0, 0, 0, 0]
+        if kind == "hora" and rr_honba > 0 and winners:
+            primary = winners[0]
+            if primary.is_tsumo:
+                honba_each = rr_honba * 100
+                for s in range(4):
+                    honba_deltas[s] = rr_honba * 300 if s == primary.seat else -honba_each
+            else:
+                honba_deltas[primary.seat] = rr_honba * 300
+                honba_deltas[primary.from_seat] = -rr_honba * 300
+
         self.round_summary = RoundSummary(
             kind=kind,  # type: ignore[arg-type]
             reason=reason,
@@ -1145,6 +1156,7 @@ class GameSession:
             kyotaku_total=rr_rsticks * 1000,
             start_scores=start_scores,
             riichi_spent=riichi_spent,
+            honba_deltas=honba_deltas,
             deltas=deltas,
             net_deltas=net_deltas,
             scores_after=scores_after,

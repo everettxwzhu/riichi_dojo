@@ -525,7 +525,7 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                         <div className="text-2xl font-black text-amber-300 font-mono tracking-tight">
                           {w.score_text || `${w.points}点`}
                         </div>
-                        {(w.honba > 0 || w.riichi_sticks > 0) && (
+                        {idx === 0 && (w.honba > 0 || w.riichi_sticks > 0) && (
                           <div className="text-[11px] text-stone-300 font-mono mt-0.5">
                             基本 {w.base_points}
                             {w.honba > 0 ? ` + 本场 ${w.honba * 300}` : ''}
@@ -566,14 +566,29 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                   const riichiPaid = roundSummary.riichi_spent?.[idx] ?? 0;
                   const winDelta = roundSummary.deltas[idx] ?? 0;
                   const kyotakuTotal = roundSummary.kyotaku_total ?? 0;
-                  const isPrimaryWinner = roundSummary.kind === 'hora' && roundSummary.winners[0]?.seat === idx;
-                  const handDelta = isPrimaryWinner ? winDelta - kyotakuTotal : winDelta;
+                  const honba = roundSummary.honba ?? 0;
+                  const primaryWinner = roundSummary.kind === 'hora' ? roundSummary.winners[0] : undefined;
+                  const isPrimaryWinner = Boolean(primaryWinner && primaryWinner.seat === idx);
                   const kyotakuGain = isPrimaryWinner ? kyotakuTotal : 0;
+                  let honbaDelta = roundSummary.honba_deltas?.[idx];
+                  if (honbaDelta === undefined) {
+                    honbaDelta = 0;
+                    if (primaryWinner && honba > 0) {
+                      if (primaryWinner.is_tsumo) {
+                        honbaDelta = idx === primaryWinner.seat ? honba * 300 : -honba * 100;
+                      } else if (idx === primaryWinner.seat) {
+                        honbaDelta = honba * 300;
+                      } else if (idx === primaryWinner.from_seat) {
+                        honbaDelta = -honba * 300;
+                      }
+                    }
+                  }
+                  const handDelta = winDelta - kyotakuGain - honbaDelta;
                   const after = roundSummary.scores_after[idx] ?? p.score;
                   const net = roundSummary.net_deltas?.[idx] ?? (after - startScore);
                   const isWinner = roundSummary.winners.some((w) => w.seat === idx);
                   const isLoser = roundSummary.winners.some((w) => !w.is_tsumo && w.from_seat === idx);
-                  const hasAnyChange = handDelta !== 0 || riichiPaid > 0 || kyotakuGain > 0;
+                  const hasAnyChange = handDelta !== 0 || honbaDelta !== 0 || riichiPaid > 0 || kyotakuGain > 0;
 
                   return (
                     <div
@@ -605,6 +620,14 @@ export const WinResultModal: React.FC<WinResultModalProps> = ({
                               title={roundSummary.kind === 'hora' ? '和牌收支' : '流局收支'}
                             >
                               {handDelta > 0 ? `+${handDelta}` : handDelta}
+                            </span>
+                          )}
+                          {honbaDelta !== 0 && (
+                            <span
+                              className={honbaDelta > 0 ? 'text-teal-300' : 'text-orange-300'}
+                              title={`${honba}本场${honbaDelta > 0 ? '收益' : '支付'}`}
+                            >
+                              {honbaDelta > 0 ? `+${honbaDelta}` : honbaDelta}
                             </span>
                           )}
                           {riichiPaid > 0 && (

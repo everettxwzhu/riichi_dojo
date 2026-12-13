@@ -133,6 +133,7 @@ class RoundSummary(BaseModel):
     kyotaku_total: int = 0
     start_scores: list[int] = Field(default_factory=lambda: [25000, 25000, 25000, 25000])
     riichi_spent: list[int] = Field(default_factory=lambda: [0, 0, 0, 0])
+    honba_deltas: list[int] = Field(default_factory=lambda: [0, 0, 0, 0])  # Per-seat honba transfer (+300*h / -100*h / -300*h)
     deltas: list[int] = Field(default_factory=lambda: [0, 0, 0, 0])  # Win/draw transfer deltas
     net_deltas: list[int] = Field(default_factory=lambda: [0, 0, 0, 0])  # Full kyoku net delta (incl. -1000 riichi stick)
     scores_after: list[int] = Field(default_factory=lambda: [25000, 25000, 25000, 25000])

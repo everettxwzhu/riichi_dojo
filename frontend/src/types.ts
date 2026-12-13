@@ -168,6 +168,7 @@ export interface RoundSummary {
   kyotaku_total?: number;
   start_scores?: number[];
   riichi_spent?: number[];
+  honba_deltas?: number[];
   deltas: number[];
   net_deltas?: number[];
   scores_after: number[];
