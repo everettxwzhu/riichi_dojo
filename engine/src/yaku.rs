@@ -164,6 +164,22 @@ pub enum LocalYakuId {
     Renhou = 119,
     Ishinouenimosannen = 120,
     Paarenchan = 121,
+    IsshokuYonjun = 122,
+    SanShokuTsuukan = 123,
+    IipinMouyue = 124,
+    UupinKaihou = 125,
+    ChupinRaoyui = 126,
+    Tuibudao = 127,
+    ZenDai = 128,
+    ZenChuu = 129,
+    ZenShou = 130,
+    KachouFuugetsu = 131,
+    FuukaSetsugetsu = 132,
+    Shousharin = 133,
+    Shouchikurin = 134,
+    Shousuurin = 135,
+    SanshokuRenkou = 136,
+    JunRyuuiisou = 137,
 }
 
 impl LocalYakuId {
@@ -194,6 +210,22 @@ impl LocalYakuId {
             LocalYakuId::Renhou => "人和",
             LocalYakuId::Ishinouenimosannen => "石上三年",
             LocalYakuId::Paarenchan => "八连庄",
+            LocalYakuId::IsshokuYonjun => "一色四同顺",
+            LocalYakuId::SanShokuTsuukan => "花龙（三色通贯）",
+            LocalYakuId::IipinMouyue => "一筒摸月",
+            LocalYakuId::UupinKaihou => "五筒开花",
+            LocalYakuId::ChupinRaoyui => "九筒捞鱼",
+            LocalYakuId::Tuibudao => "推不倒",
+            LocalYakuId::ZenDai => "全大",
+            LocalYakuId::ZenChuu => "全中",
+            LocalYakuId::ZenShou => "全小",
+            LocalYakuId::KachouFuugetsu => "花鸟风月",
+            LocalYakuId::FuukaSetsugetsu => "风花雪月",
+            LocalYakuId::Shousharin => "小车轮",
+            LocalYakuId::Shouchikurin => "小竹林",
+            LocalYakuId::Shousuurin => "小数邻",
+            LocalYakuId::SanshokuRenkou => "三色连刻",
+            LocalYakuId::JunRyuuiisou => "纯绿一色（无发）",
         }
     }
 
@@ -214,6 +246,10 @@ impl LocalYakuId {
                 | LocalYakuId::Renhou
                 | LocalYakuId::Ishinouenimosannen
                 | LocalYakuId::Paarenchan
+                | LocalYakuId::IsshokuYonjun
+                | LocalYakuId::KachouFuugetsu
+                | LocalYakuId::FuukaSetsugetsu
+                | LocalYakuId::JunRyuuiisou
         )
     }
 
@@ -240,6 +276,22 @@ impl LocalYakuId {
             LocalYakuId::Renhou => "闲家第一巡无人鸣牌荣和",
             LocalYakuId::Ishinouenimosannen => "两立直状态下海底捞月或河底捞鱼",
             LocalYakuId::Paarenchan => "庄家连续和牌八次及以上",
+            LocalYakuId::IsshokuYonjun => "同花色四组完全相同的顺子",
+            LocalYakuId::SanShokuTsuukan => "万、筒、索三花色分别凑齐 123、456、789",
+            LocalYakuId::IipinMouyue => "用 1 筒达成海底捞月",
+            LocalYakuId::UupinKaihou => "用 5 筒达成岭上开花",
+            LocalYakuId::ChupinRaoyui => "用 9 筒达成河底捞鱼",
+            LocalYakuId::Tuibudao => "全手仅由 1234589 筒、245689 索、白 等上下对称牌组成",
+            LocalYakuId::ZenDai => "全手仅由数牌 7、8、9 组成",
+            LocalYakuId::ZenChuu => "全手仅由数牌 4、5、6 组成",
+            LocalYakuId::ZenShou => "全手仅由数牌 1、2、3 组成",
+            LocalYakuId::KachouFuugetsu => "5筒(花)、1索(鸟)、东(风)、1筒(月) 四组刻子/杠子 + 任意雀头",
+            LocalYakuId::FuukaSetsugetsu => "东(风)、5筒(花)、白(雪)、1筒(月) 四组刻子/杠子 + 任意雀头",
+            LocalYakuId::Shousharin => "门前清 1~7 筒或 3~9 筒七连对",
+            LocalYakuId::Shouchikurin => "门前清 1~7 索或 3~9 索七连对",
+            LocalYakuId::Shousuurin => "门前清 1~7 万或 3~9 万七连对",
+            LocalYakuId::SanshokuRenkou => "万、筒、索三花色组成连续数字的三组刻子/杠子",
+            LocalYakuId::JunRyuuiisou => "不含绿发，仅由 23468 索组成的纯粹绿一色",
         }
     }
 }
@@ -735,6 +787,7 @@ pub fn evaluate_local_yaku(
     decomp: &HandDecomp,
     closed_counts: &[u8; 34],
     melds: &[Meld],
+    win_tile: Tile34,
     cond: &WinConditions,
 ) -> Vec<LocalYakuEntry> {
     let mut out: Vec<LocalYakuEntry> = Vec::new();
@@ -767,31 +820,74 @@ pub fn evaluate_local_yaku(
     if cond.kanburi && !cond.tsumo && !cond.chankan {
         push(LocalYakuId::Kanburi, "古役 1番");
     }
+    // Winning-tile special situational local yaku: 一筒摸月 / 五筒开花 / 九筒捞鱼
+    if cond.haitei && cond.tsumo && win_tile.raw() == 9 {
+        push(LocalYakuId::IipinMouyue, "古役 5番");
+    }
+    if cond.rinshan && cond.tsumo && win_tile.raw() == 13 {
+        push(LocalYakuId::UupinKaihou, "古役 5番");
+    }
+    if cond.houtei && !cond.tsumo && win_tile.raw() == 17 {
+        push(LocalYakuId::ChupinRaoyui, "古役 5番");
+    }
 
     // ==================== Category 1A: Tile-Set Local Yakuman & Patterns ====================
-    // Daisharin / Daichikurin / Daisuurin (closed 22334455667788 of one suit)
+    // Daisharin / Daichikurin / Daisuurin (closed 2..8 pairs) & Shousharin / Shouchikurin / Shousuurin (closed 1..7 or 3..9 pairs)
     if melds.is_empty() && !is_open {
-        let is_2_to_8_pairs = |base: usize| -> bool {
+        let is_7_consec_pairs = |base: usize, start_off: usize| -> bool {
             (0..34).all(|i| {
-                if i >= base + 1 && i <= base + 7 {
+                if i >= base + start_off && i < base + start_off + 7 {
                     all_counts[i] == 2
                 } else {
                     all_counts[i] == 0
                 }
             })
         };
-        if is_2_to_8_pairs(9) {
+        if is_7_consec_pairs(9, 1) {
             push(LocalYakuId::Daisharin, "古役满");
-        } else if is_2_to_8_pairs(18) {
+        } else if is_7_consec_pairs(18, 1) {
             push(LocalYakuId::Daichikurin, "古役满");
-        } else if is_2_to_8_pairs(0) {
+        } else if is_7_consec_pairs(0, 1) {
             push(LocalYakuId::Daisuurin, "古役满");
+        } else if is_7_consec_pairs(9, 0) || is_7_consec_pairs(9, 2) {
+            push(LocalYakuId::Shousharin, "古役 6番");
+        } else if is_7_consec_pairs(18, 0) || is_7_consec_pairs(18, 2) {
+            push(LocalYakuId::Shouchikurin, "古役 6番");
+        } else if is_7_consec_pairs(0, 0) || is_7_consec_pairs(0, 2) {
+            push(LocalYakuId::Shousuurin, "古役 6番");
         }
         // Daichisei (7 distinct honor pairs, closed)
         if all_counts[0..27].iter().all(|&c| c == 0)
             && all_counts[27..34].iter().all(|&c| c == 2)
         {
             push(LocalYakuId::Daichisei, "古双倍役满");
+        }
+    }
+
+    // JunRyuuiisou (纯绿一色·无发): strictly 2s(19), 3s(20), 4s(21), 6s(23), 8s(25) with zero Hatsu(32)
+    let is_jun_ryuuiisou = all_counts[32] == 0
+        && (0..34).all(|t| all_counts[t] == 0 || matches!(t, 19 | 20 | 21 | 23 | 25));
+    if is_jun_ryuuiisou {
+        push(LocalYakuId::JunRyuuiisou, "古双倍役满");
+    }
+
+    // Tuibudao (推不倒): only point-symmetric tiles 1234589p(9,10,11,12,13,16,17), 245689s(19,21,22,23,25,26), Haku(31)
+    let is_tuibudao = (0..34).all(|t| {
+        all_counts[t] == 0
+            || matches!(t, 9 | 10 | 11 | 12 | 13 | 16 | 17 | 19 | 21 | 22 | 23 | 25 | 26 | 31)
+    });
+    if is_tuibudao {
+        push(LocalYakuId::Tuibudao, "古役 2番");
+    }
+
+    // ZenDai (全大 789) / ZenChuu (全中 456) / ZenShou (全小 123)
+    if all_counts[27..34].iter().all(|&c| c == 0) {
+        if (0..27).all(|t| all_counts[t] == 0 || (t % 9) >= 6) {
+            push(LocalYakuId::ZenDai, "古役 2番");
+        } else if (0..27).all(|t| all_counts[t] == 0 || ((t % 9) >= 3 && (t % 9) <= 5)) {
+            push(LocalYakuId::ZenChuu, "古役 2番");
+        } else if (0..27).all(|t| all_counts[t] == 0 || (t % 9) <= 2) {
+            push(LocalYakuId::ZenShou, "古役 2番");
         }
     }
 
@@ -846,15 +942,46 @@ pub fn evaluate_local_yaku(
             }
         }
 
-        // Isshoku Sanjun (一色三同顺): 3 identical sequences
+        // Isshoku Yonjun (一色四同顺) supersedes Isshoku Sanjun (一色三同顺)
         if shuntsu.len() >= 3 {
             let mut s_sorted = shuntsu.clone();
             s_sorted.sort_unstable();
-            let has_triple_seq = s_sorted.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
-            if has_triple_seq {
+            let is_yonjun = s_sorted.len() == 4
+                && s_sorted[0] == s_sorted[1]
+                && s_sorted[1] == s_sorted[2]
+                && s_sorted[2] == s_sorted[3];
+            if is_yonjun {
+                push(LocalYakuId::IsshokuYonjun, "古役满");
+            } else {
+                let has_triple_seq = s_sorted.windows(3).any(|w| w[0] == w[1] && w[1] == w[2]);
+                if has_triple_seq {
+                    push(
+                        LocalYakuId::IsshokuSanjun,
+                        if is_open { "古役 2番" } else { "古役 3番" },
+                    );
+                }
+            }
+        }
+
+        // SanShokuTsuukan (花龙 / 三色通贯): 123 + 456 + 789 across the 3 distinct suits
+        if shuntsu.len() >= 3 {
+            const SUIT_PERMS: [(u8, u8, u8); 6] = [
+                (0, 9, 18),
+                (0, 18, 9),
+                (9, 0, 18),
+                (9, 18, 0),
+                (18, 0, 9),
+                (18, 9, 0),
+            ];
+            let has_kairyuu = SUIT_PERMS.iter().any(|&(a, b, c)| {
+                shuntsu.iter().any(|t| t.raw() == a)
+                    && shuntsu.iter().any(|t| t.raw() == b + 3)
+                    && shuntsu.iter().any(|t| t.raw() == c + 6)
+            });
+            if has_kairyuu {
                 push(
-                    LocalYakuId::IsshokuSanjun,
-                    if is_open { "古役 2番" } else { "古役 3番" },
+                    LocalYakuId::SanShokuTsuukan,
+                    if is_open { "古役 1番" } else { "古役 2番" },
                 );
             }
         }
@@ -893,6 +1020,38 @@ pub fn evaluate_local_yaku(
                 if is_sanrenkou {
                     push(LocalYakuId::Sanrenkou, "古役 2番");
                 }
+            }
+
+            // SanshokuRenkou (三色连刻): 3 consecutive numbers across the 3 distinct suits
+            const SUIT_PERMS: [(u8, u8, u8); 6] = [
+                (0, 9, 18),
+                (0, 18, 9),
+                (9, 0, 18),
+                (9, 18, 0),
+                (18, 0, 9),
+                (18, 9, 0),
+            ];
+            let has_sanshoku_renkou = (0..=6u8).any(|n| {
+                SUIT_PERMS.iter().any(|&(a, b, c)| {
+                    triplets.iter().any(|t| t.raw() == a + n)
+                        && triplets.iter().any(|t| t.raw() == b + n + 1)
+                        && triplets.iter().any(|t| t.raw() == c + n + 2)
+                })
+            });
+            if has_sanshoku_renkou {
+                push(LocalYakuId::SanshokuRenkou, "古役 2番");
+            }
+        }
+
+        // KachouFuugetsu (花鸟风月): 4 triplets/kans of 1p(9), 5p(13), 1s(18), East(27) + any pair
+        // FuukaSetsugetsu (风花雪月): 4 triplets/kans of 1p(9), 5p(13), East(27), Haku(31) + any pair
+        if triplets.len() == 4 {
+            let mut t_raws: Vec<u8> = triplets.iter().map(|t| t.raw()).collect();
+            t_raws.sort_unstable();
+            if t_raws == vec![9, 13, 18, 27] {
+                push(LocalYakuId::KachouFuugetsu, "古役满");
+            } else if t_raws == vec![9, 13, 27, 31] {
+                push(LocalYakuId::FuukaSetsugetsu, "古役满");
             }
         }
 

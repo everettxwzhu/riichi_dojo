@@ -304,7 +304,7 @@ pub fn evaluate_hand(
     match best {
         Some((mut res, best_idx)) => {
             res.local_yaku_items =
-                evaluate_local_yaku(&decomps[best_idx], &closed_counts, melds, cond)
+                evaluate_local_yaku(&decomps[best_idx], &closed_counts, melds, win_tile.to_34(), cond)
                     .into_iter()
                     .map(|e| LocalYakuItem {
                         id: e.yaku.id(),
@@ -677,5 +677,226 @@ mod tests {
         );
         assert!(res_3y.is_win);
         assert!(res_3y.local_yaku_items.iter().any(|y| y.name == "石上三年"));
+    }
+
+    #[test]
+    fn test_extended_pattern_local_yaku() {
+        let rule = RuleConfig::default();
+        let base_cond = WinConditions {
+            tsumo: true,
+            seat_wind: 0,
+            round_wind: 0,
+            ..Default::default()
+        };
+
+        // 1. 一色四同顺 (supersedes 一色三同顺)
+        let res_4j = evaluate_hand(
+            &parse_hand_136("222233334444m9p").unwrap(),
+            &[],
+            "9p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_4j.is_win);
+        assert!(res_4j.local_yaku_items.iter().any(|y| y.name == "一色四同顺" && y.is_yakuman));
+        assert!(!res_4j.local_yaku_items.iter().any(|y| y.name == "一色三同顺"));
+
+        // 2. 花龙（三色通贯）
+        let res_hl = evaluate_hand(
+            &parse_hand_136("123m456p789s23p55s").unwrap(),
+            &[],
+            "4p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_hl.is_win);
+        assert!(res_hl.local_yaku_items.iter().any(|y| y.name == "花龙（三色通贯）"));
+
+        // 3. 一筒摸月 / 五筒开花 / 九筒捞鱼
+        let res_1p = evaluate_hand(
+            &parse_hand_136("23p456m678s234s99m").unwrap(),
+            &[],
+            "1p".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions {
+                tsumo: true,
+                haitei: true,
+                seat_wind: 0,
+                round_wind: 0,
+                ..Default::default()
+            },
+            &rule,
+        );
+        assert!(res_1p.local_yaku_items.iter().any(|y| y.name == "一筒摸月"));
+
+        let res_5p = evaluate_hand(
+            &parse_hand_136("34p456m678s234s99m").unwrap(),
+            &[],
+            "5p".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions {
+                tsumo: true,
+                rinshan: true,
+                seat_wind: 0,
+                round_wind: 0,
+                ..Default::default()
+            },
+            &rule,
+        );
+        assert!(res_5p.local_yaku_items.iter().any(|y| y.name == "五筒开花"));
+
+        let res_9p = evaluate_hand(
+            &parse_hand_136("78p456m678s234s99m").unwrap(),
+            &[],
+            "9p".parse().unwrap(),
+            &[],
+            &[],
+            &WinConditions {
+                tsumo: false,
+                houtei: true,
+                seat_wind: 0,
+                round_wind: 0,
+                ..Default::default()
+            },
+            &rule,
+        );
+        assert!(res_9p.local_yaku_items.iter().any(|y| y.name == "九筒捞鱼"));
+
+        // 4. 推不倒
+        let res_tbd = evaluate_hand(
+            &parse_hand_136("123p444p888p222s5z").unwrap(),
+            &[],
+            "P".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_tbd.is_win);
+        assert!(res_tbd.local_yaku_items.iter().any(|y| y.name == "推不倒"));
+
+        // 5. 全大 / 全中 / 全小
+        let res_zd = evaluate_hand(
+            &parse_hand_136("789m789p789s777m8p").unwrap(),
+            &[],
+            "8p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_zd.local_yaku_items.iter().any(|y| y.name == "全大"));
+
+        let res_zc = evaluate_hand(
+            &parse_hand_136("456m456p456s444m5p").unwrap(),
+            &[],
+            "5p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_zc.local_yaku_items.iter().any(|y| y.name == "全中"));
+
+        let res_zs = evaluate_hand(
+            &parse_hand_136("123m123p123s111m2p").unwrap(),
+            &[],
+            "2p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_zs.local_yaku_items.iter().any(|y| y.name == "全小"));
+
+        // 6. 花鸟风月 & 风花雪月
+        let res_hn = evaluate_hand(
+            &parse_hand_136("111p555p111s111z9m").unwrap(),
+            &[],
+            "9m".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_hn.local_yaku_items.iter().any(|y| y.name == "花鸟风月" && y.is_yakuman));
+
+        let res_fh = evaluate_hand(
+            &parse_hand_136("111p555p111z555z9m").unwrap(),
+            &[],
+            "9m".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_fh.local_yaku_items.iter().any(|y| y.name == "风花雪月" && y.is_yakuman));
+
+        // 7. 小车轮 / 小竹林 / 小数邻
+        let res_ssr = evaluate_hand(
+            &parse_hand_136("1122334455667p").unwrap(),
+            &[],
+            "7p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_ssr.local_yaku_items.iter().any(|y| y.name == "小车轮"));
+        assert!(!res_ssr.local_yaku_items.iter().any(|y| y.name == "大车轮"));
+
+        let res_scr = evaluate_hand(
+            &parse_hand_136("3344556677889s").unwrap(),
+            &[],
+            "9s".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_scr.local_yaku_items.iter().any(|y| y.name == "小竹林"));
+
+        let res_ssu = evaluate_hand(
+            &parse_hand_136("1122334455667m").unwrap(),
+            &[],
+            "7m".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_ssu.local_yaku_items.iter().any(|y| y.name == "小数邻"));
+
+        // 8. 三色连刻
+        let res_3sr = evaluate_hand(
+            &parse_hand_136("333m444p555s789m2p").unwrap(),
+            &[],
+            "2p".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_3sr.local_yaku_items.iter().any(|y| y.name == "三色连刻"));
+
+        // 9. 纯绿一色（无发）
+        let res_jry = evaluate_hand(
+            &parse_hand_136("223344666888s2s").unwrap(),
+            &[],
+            "2s".parse().unwrap(),
+            &[],
+            &[],
+            &base_cond,
+            &rule,
+        );
+        assert!(res_jry.is_win);
+        assert!(res_jry.local_yaku_items.iter().any(|y| y.name == "纯绿一色（无发）" && y.is_yakuman));
+        assert!(!res_jry.local_yaku_items.iter().any(|y| y.name == "断红"));
     }
 }
