@@ -1538,6 +1538,7 @@ class GameSession:
                 scores=final_scores,
                 ranks=final_ranks,
                 replay_id=replay_id,
+                mjai_log=self._mjai_log,
             )
         self.game_summary = GameSummary(
             game_id=self.game_id,

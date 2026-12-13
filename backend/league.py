@@ -247,22 +247,108 @@ def compute_projected_league_pts(
 # ---------------------------------------------------------------------------
 
 PRO_NPC_TEMPLATES: list[dict[str, str]] = [
-    {"id": "npc_01", "name": "白川 凛", "style_tag": "王道均衡", "engine_id": "mortal_v4_582k"},
-    {"id": "npc_02", "name": "黑羽 拓真", "style_tag": "鸣牌速攻", "engine_id": "mortal_v4_582k@speed_call"},
-    {"id": "npc_03", "name": "藤原 凌", "style_tag": "门清重炮", "engine_id": "mortal_v4_298k@menzen_cannon"},
-    {"id": "npc_04", "name": "赤坂 焰", "style_tag": "乱战激进", "engine_id": "mortal@chaos_aggro"},
-    {"id": "npc_05", "name": "神谷 静", "style_tag": "铁壁避四", "engine_id": "mortal_v3_tenhou@iron_defense"},
-    {"id": "npc_06", "name": "水无月 朔", "style_tag": "默听暗杀", "engine_id": "mortal_v4_298k@dama_sniper"},
-    {"id": "npc_07", "name": "橘 宗一郎", "style_tag": "最高位10-30", "engine_id": "akochan_saikouisen"},
-    {"id": "npc_08", "name": "九条 玲奈", "style_tag": "雀魂玉间", "engine_id": "akochan_majsoul"},
-    {"id": "npc_09", "name": "风间 迅", "style_tag": "副露快攻", "engine_id": "akochan_furo_speed"},
-    {"id": "npc_10", "name": "石田 磐", "style_tag": "铁壁低铳", "engine_id": "akochan_iron_wall"},
-    {"id": "npc_11", "name": "真田 豪", "style_tag": "门清重炮", "engine_id": "akochan_menzen_cannon"},
-    {"id": "npc_12", "name": "星野 遥", "style_tag": "均衡强训", "engine_id": "mortal"},
-    {"id": "npc_13", "name": "佐佐木 彻", "style_tag": "争一激进", "engine_id": "akochan_top"},
-    {"id": "npc_14", "name": "望月 汐", "style_tag": "速攻奇袭", "engine_id": "mortal_v3_tenhou@speed_call"},
-    {"id": "npc_15", "name": "桐生 健太", "style_tag": "天凤避四", "engine_id": "akochan"},
+    {"id": "npc_01", "name": "陈默", "style_tag": "王道均衡", "engine_id": "mortal_v4_582k"},
+    {"id": "npc_02", "name": "林骁", "style_tag": "鸣牌速攻", "engine_id": "mortal_v4_582k@speed_call"},
+    {"id": "npc_03", "name": "陆知行", "style_tag": "门清重炮", "engine_id": "mortal_v4_298k@menzen_cannon"},
+    {"id": "npc_04", "name": "周烈", "style_tag": "乱战激进", "engine_id": "mortal@chaos_aggro"},
+    {"id": "npc_05", "name": "沈清河", "style_tag": "铁壁避四", "engine_id": "mortal_v3_tenhou@iron_defense"},
+    {"id": "npc_06", "name": "苏晚晴", "style_tag": "默听暗杀", "engine_id": "mortal_v4_298k@dama_sniper"},
+    {"id": "npc_07", "name": "顾明远", "style_tag": "最高位10-30", "engine_id": "akochan_saikouisen"},
+    {"id": "npc_08", "name": "许嘉宁", "style_tag": "雀魂玉间", "engine_id": "akochan_majsoul"},
+    {"id": "npc_09", "name": "叶青锋", "style_tag": "副露快攻", "engine_id": "akochan_furo_speed"},
+    {"id": "npc_10", "name": "赵磐石", "style_tag": "铁壁低铳", "engine_id": "akochan_iron_wall"},
+    {"id": "npc_11", "name": "韩震宇", "style_tag": "门清重炮", "engine_id": "akochan_menzen_cannon"},
+    {"id": "npc_12", "name": "唐锦书", "style_tag": "均衡强训", "engine_id": "mortal"},
+    {"id": "npc_13", "name": "江阔", "style_tag": "争一激进", "engine_id": "akochan_top"},
+    {"id": "npc_14", "name": "宋轻舟", "style_tag": "速攻奇袭", "engine_id": "mortal_v3_tenhou@speed_call"},
+    {"id": "npc_15", "name": "程安澜", "style_tag": "天凤避四", "engine_id": "akochan"},
 ]
+
+
+def extract_table_match_stats(mjai_log: Optional[list[dict[str, Any]]]) -> list[dict[str, int]]:
+    """Extract per-seat hand-level pro mahjong statistics from a table's MJAI event log."""
+    stats = [
+        {
+            "kyokus": 0,
+            "wins": 0,
+            "tsumo_wins": 0,
+            "dama_wins": 0,
+            "deal_ins": 0,
+            "riichis": 0,
+            "riichi_wins": 0,
+            "furo_kyokus": 0,
+            "win_points_sum": 0,
+            "deal_in_points_sum": 0,
+            "mangan_plus": 0,
+            "yakuman_count": 0,
+        }
+        for _ in range(4)
+    ]
+    if not mjai_log:
+        return stats
+
+    in_kyoku = False
+    k_riichi = [False, False, False, False]
+    k_called = [False, False, False, False]
+    k_dealt_in = [False, False, False, False]
+
+    def _flush_kyoku() -> None:
+        if not in_kyoku:
+            return
+        for s in range(4):
+            stats[s]["kyokus"] += 1
+            if k_riichi[s]:
+                stats[s]["riichis"] += 1
+            if k_called[s]:
+                stats[s]["furo_kyokus"] += 1
+
+    for ev in mjai_log:
+        t = ev.get("type")
+        if t == "start_kyoku":
+            _flush_kyoku()
+            in_kyoku = True
+            k_riichi = [False, False, False, False]
+            k_called = [False, False, False, False]
+            k_dealt_in = [False, False, False, False]
+        elif t == "reach_accepted":
+            a = int(ev.get("actor", -1))
+            if 0 <= a < 4:
+                k_riichi[a] = True
+        elif t in ("chi", "pon", "daiminkan"):
+            a = int(ev.get("actor", -1))
+            if 0 <= a < 4:
+                k_called[a] = True
+        elif t == "hora":
+            a = int(ev.get("actor", -1))
+            tgt = int(ev.get("target", a))
+            deltas = ev.get("deltas") or [0, 0, 0, 0]
+            if 0 <= a < 4:
+                stats[a]["wins"] += 1
+                if tgt == a:
+                    stats[a]["tsumo_wins"] += 1
+                if k_riichi[a]:
+                    stats[a]["riichi_wins"] += 1
+                elif not k_called[a]:
+                    stats[a]["dama_wins"] += 1
+                gain = max(0, int(deltas[a])) if a < len(deltas) else 0
+                stats[a]["win_points_sum"] += gain
+                if gain >= 7700:
+                    stats[a]["mangan_plus"] += 1
+                if gain >= 32000:
+                    stats[a]["yakuman_count"] += 1
+            if 0 <= tgt < 4 and tgt != a:
+                loss = abs(min(0, int(deltas[tgt]))) if tgt < len(deltas) else 0
+                stats[tgt]["deal_in_points_sum"] += loss
+                if not k_dealt_in[tgt]:
+                    k_dealt_in[tgt] = True
+                    stats[tgt]["deal_ins"] += 1
+
+    _flush_kyoku()
+    return stats
+
+
+def _pct1(num: float, den: float) -> float:
+    return round((num / den) * 100.0, 1) if den > 0 else 0.0
 
 
 def list_league_model_options() -> list[dict[str, Any]]:
@@ -494,9 +580,15 @@ async def simulate_real_model_npc_table(
             if steps % 6 == 0:
                 await asyncio.sleep(0)
 
+        # Flush any trailing MJAI events (final hora / end_kyoku) so hand stats are 100% complete
+        tail_slice = json.loads(env.mjai_log_slice_json(env_cursor))
+        if tail_slice:
+            full_log.extend(tail_slice)
+
         scores = [int(x) for x in env.scores()]
         ranks = [int(r) for r in env.ranks()]
         pts = compute_league_table_pts(scores, ranks, rule_preset)
+        seat_stats = extract_table_match_stats(full_log)
         return {
             "player_ids": list(table_player_ids),
             "names": [roster_by_id[pid]["name"] for pid in table_player_ids],
@@ -504,6 +596,7 @@ async def simulate_real_model_npc_table(
             "scores": scores,
             "ranks": ranks,
             "pts": pts,
+            "seat_stats": seat_stats,
             "steps": steps,
         }
     finally:
@@ -666,7 +759,37 @@ class LeagueStore:
                 "last_pt": 0.0,
                 "ranks_count": [0, 0, 0, 0],
                 "avg_rank": 0.0,
+                "top_rate": 0.0,
+                "ren_tai_rate": 0.0,
+                "last_avoid_rate": 0.0,
                 "max_score": 0,
+                "min_score": 0,
+                "score_sum": 0,
+                "avg_score": 0,
+                "best_round_pt": 0.0,
+                "recent_ranks": [],
+                "kyokus": 0,
+                "wins": 0,
+                "tsumo_wins": 0,
+                "dama_wins": 0,
+                "deal_ins": 0,
+                "riichis": 0,
+                "riichi_wins": 0,
+                "furo_kyokus": 0,
+                "win_points_sum": 0,
+                "deal_in_points_sum": 0,
+                "mangan_plus": 0,
+                "yakuman_count": 0,
+                "win_rate": 0.0,
+                "deal_in_rate": 0.0,
+                "win_minus_dealin": 0.0,
+                "tsumo_rate": 0.0,
+                "dama_rate": 0.0,
+                "riichi_rate": 0.0,
+                "riichi_win_rate": 0.0,
+                "furo_rate": 0.0,
+                "avg_win_score": 0,
+                "avg_deal_in_score": 0,
                 "pt_history": [0.0],
                 "in_finals": False,
             })
@@ -819,6 +942,7 @@ class LeagueStore:
         scores: list[int],
         ranks: list[int],
         replay_id: str = "",
+        mjai_log: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[dict[str, Any]]:
         league = self.get_league(league_id)
         if not league:
@@ -830,6 +954,7 @@ class LeagueStore:
         roster_by_id = {p["player_id"]: p for p in league["roster"]}
         rule_preset = league["config"]["rule_preset"]
         pts = compute_league_table_pts(scores, ranks, rule_preset)
+        seat_stats = extract_table_match_stats(mjai_log)
         res = {
             "player_ids": list(table_player_ids),
             "names": [roster_by_id[pid]["name"] for pid in table_player_ids],
@@ -837,6 +962,7 @@ class LeagueStore:
             "scores": list(scores),
             "ranks": list(ranks),
             "pts": pts,
+            "seat_stats": seat_stats,
         }
         rnd["human_table"]["result"] = res
         rnd["human_table"]["status"] = "done"
@@ -875,6 +1001,7 @@ class LeagueStore:
         for res in all_results:
             if not res:
                 continue
+            seat_stats_list = res.get("seat_stats") or []
             for seat_i, pid in enumerate(res["player_ids"]):
                 row = st_by_id.get(pid)
                 if not row:
@@ -882,17 +1009,66 @@ class LeagueStore:
                 rk = int(res["ranks"][seat_i])
                 sc = int(res["scores"][seat_i])
                 pt = float(res["pts"][seat_i])
-                row["games"] = int(row["games"]) + 1
+                prev_games = int(row.get("games", 0))
+                games = prev_games + 1
+                row["games"] = games
                 row["total_pt"] = round(float(row["total_pt"]) + pt, 1)
                 row["last_pt"] = pt
                 rc = list(row["ranks_count"])
                 rc[max(0, min(3, rk - 1))] += 1
                 row["ranks_count"] = rc
                 total_r = rc[0] * 1 + rc[1] * 2 + rc[2] * 3 + rc[3] * 4
-                row["avg_rank"] = round(total_r / max(1, row["games"]), 2)
-                if sc > int(row["max_score"]):
+                row["avg_rank"] = round(total_r / max(1, games), 2)
+                row["top_rate"] = _pct1(rc[0], games)
+                row["ren_tai_rate"] = _pct1(rc[0] + rc[1], games)
+                row["last_avoid_rate"] = _pct1(games - rc[3], games)
+                if prev_games == 0 or sc > int(row.get("max_score", 0)):
                     row["max_score"] = sc
+                if prev_games == 0 or sc < int(row.get("min_score", sc)):
+                    row["min_score"] = sc
+                row["score_sum"] = int(row.get("score_sum", 0)) + sc
+                row["avg_score"] = int(round(row["score_sum"] / max(1, games)))
+                if prev_games == 0 or pt > float(row.get("best_round_pt", pt)):
+                    row["best_round_pt"] = round(pt, 1)
+                rec = list(row.get("recent_ranks") or [])
+                rec.append(rk)
+                row["recent_ranks"] = rec[-8:]
                 row["pt_history"].append(row["total_pt"])
+
+                # Accumulate real hand-level pro stats from table MJAI log
+                ss = seat_stats_list[seat_i] if seat_i < len(seat_stats_list) else None
+                if isinstance(ss, dict):
+                    for k in (
+                        "kyokus",
+                        "wins",
+                        "tsumo_wins",
+                        "dama_wins",
+                        "deal_ins",
+                        "riichis",
+                        "riichi_wins",
+                        "furo_kyokus",
+                        "win_points_sum",
+                        "deal_in_points_sum",
+                        "mangan_plus",
+                        "yakuman_count",
+                    ):
+                        row[k] = int(row.get(k, 0)) + int(ss.get(k, 0))
+                    ky = int(row.get("kyokus", 0))
+                    wn = int(row.get("wins", 0))
+                    di = int(row.get("deal_ins", 0))
+                    ri = int(row.get("riichis", 0))
+                    row["win_rate"] = _pct1(wn, ky)
+                    row["deal_in_rate"] = _pct1(di, ky)
+                    row["win_minus_dealin"] = round(row["win_rate"] - row["deal_in_rate"], 1)
+                    row["tsumo_rate"] = _pct1(int(row.get("tsumo_wins", 0)), wn)
+                    row["dama_rate"] = _pct1(int(row.get("dama_wins", 0)), wn)
+                    row["riichi_rate"] = _pct1(ri, ky)
+                    row["riichi_win_rate"] = _pct1(int(row.get("riichi_wins", 0)), ri)
+                    row["furo_rate"] = _pct1(int(row.get("furo_kyokus", 0)), ky)
+                    row["avg_win_score"] = int(round(int(row.get("win_points_sum", 0)) / wn)) if wn > 0 else 0
+                    row["avg_deal_in_score"] = (
+                        int(round(int(row.get("deal_in_points_sum", 0)) / di)) if di > 0 else 0
+                    )
 
         # For non-finalists during Finals phase, append unchanged pt so history lengths stay aligned
         if rnd["phase"] == "finals":

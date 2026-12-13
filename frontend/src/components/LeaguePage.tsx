@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Award,
+  BarChart3,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -15,9 +16,11 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  Target,
   Trash2,
   Trophy,
   Users,
+  Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -148,6 +151,9 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
   const [showCreator, setShowCreator] = useState(false);
   const [expandedRound, setExpandedRound] = useState<number | null>(null);
   const [expandedHistId, setExpandedHistId] = useState<string | null>(null);
+  const [standingsTab, setStandingsTab] = useState<'overview' | 'pro_stats'>('overview');
+  const [sortBy, setSortBy] = useState<string>('rank');
+  const [sortAsc, setSortAsc] = useState<boolean>(true);
 
   // League Creation Form State
   const [title, setTitle] = useState('雀道职业个人联赛 · 第1期');
@@ -334,6 +340,143 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
 
   const humanStanding = active ? standingById['human'] : null;
   const leaderPt = active && active.standings.length > 0 ? active.standings[0].total_pt : 0;
+
+  const toggleSort = (key: string, defaultAsc = false) => {
+    if (sortBy === key) {
+      setSortAsc((v) => !v);
+    } else {
+      setSortBy(key);
+      setSortAsc(defaultAsc);
+    }
+  };
+
+  const sortedStandings = useMemo(() => {
+    if (!active) return [];
+    const list = [...active.standings];
+    const getVal = (r: LeagueStandingRow, k: string): number => {
+      switch (k) {
+        case 'rank':
+          return r.rank;
+        case 'total_pt':
+          return r.total_pt;
+        case 'last_pt':
+          return r.last_pt;
+        case 'avg_rank':
+          return r.games > 0 ? r.avg_rank : 99;
+        case 'top_rate':
+          return r.top_rate ?? (r.games > 0 ? (r.ranks_count[0] / r.games) * 100 : 0);
+        case 'ren_tai_rate':
+          return r.ren_tai_rate ?? (r.games > 0 ? ((r.ranks_count[0] + r.ranks_count[1]) / r.games) * 100 : 0);
+        case 'last_avoid_rate':
+          return r.last_avoid_rate ?? (r.games > 0 ? ((r.games - r.ranks_count[3]) / r.games) * 100 : 0);
+        case 'max_score':
+          return r.max_score;
+        case 'avg_score':
+          return r.avg_score ?? 0;
+        case 'kyokus':
+          return r.kyokus ?? 0;
+        case 'win_rate':
+          return r.win_rate ?? 0;
+        case 'deal_in_rate':
+          return r.deal_in_rate ?? 0;
+        case 'win_minus_dealin':
+          return r.win_minus_dealin ?? 0;
+        case 'riichi_rate':
+          return r.riichi_rate ?? 0;
+        case 'furo_rate':
+          return r.furo_rate ?? 0;
+        case 'tsumo_rate':
+          return r.tsumo_rate ?? 0;
+        case 'avg_win_score':
+          return r.avg_win_score ?? 0;
+        case 'avg_deal_in_score':
+          return r.avg_deal_in_score ?? 0;
+        case 'mangan_plus':
+          return r.mangan_plus ?? 0;
+        default:
+          return r.rank;
+      }
+    };
+    list.sort((a, b) => {
+      const va = getVal(a, sortBy);
+      const vb = getVal(b, sortBy);
+      if (va === vb) return a.rank - b.rank;
+      return sortAsc ? va - vb : vb - va;
+    });
+    return list;
+  }, [active, sortBy, sortAsc]);
+
+  const leagueAnalytics = useMemo(() => {
+    if (!active) return null;
+    const played = active.standings.filter((r) => r.games > 0);
+    if (played.length === 0) return null;
+
+    const totalKyokusAll = played.reduce((acc, r) => acc + (r.kyokus ?? 0), 0);
+    const totalWinsAll = played.reduce((acc, r) => acc + (r.wins ?? 0), 0);
+    const totalDealInsAll = played.reduce((acc, r) => acc + (r.deal_ins ?? 0), 0);
+    const totalRiichisAll = played.reduce((acc, r) => acc + (r.riichis ?? 0), 0);
+    const totalFuroAll = played.reduce((acc, r) => acc + (r.furo_kyokus ?? 0), 0);
+    const totalWinPtsAll = played.reduce((acc, r) => acc + (r.win_points_sum ?? 0), 0);
+    const totalDealInPtsAll = played.reduce((acc, r) => acc + (r.deal_in_points_sum ?? 0), 0);
+    const totalManganAll = played.reduce((acc, r) => acc + (r.mangan_plus ?? 0), 0);
+    const totalYakumanAll = played.reduce((acc, r) => acc + (r.yakuman_count ?? 0), 0);
+    const totalTablesDone = active.rounds.reduce(
+      (acc, r) =>
+        acc +
+        (r.human_table.status === 'done' ? 1 : 0) +
+        r.npc_tables.filter((nt) => nt.status === 'done').length,
+      0,
+    );
+
+    const withKyokus = played.filter((r) => (r.kyokus ?? 0) > 0);
+    const pickBest = (
+      arr: LeagueStandingRow[],
+      fn: (r: LeagueStandingRow) => number,
+      lowest = false,
+    ): LeagueStandingRow | null => {
+      if (arr.length === 0) return null;
+      return arr.reduce((best, cur) => {
+        const vb = fn(best);
+        const vc = fn(cur);
+        return lowest ? (vc < vb ? cur : best) : vc > vb ? cur : best;
+      });
+    };
+
+    const avgWinRate = totalKyokusAll > 0 ? round1((totalWinsAll / totalKyokusAll) * 100) : 0;
+    const avgDealInRate = totalKyokusAll > 0 ? round1((totalDealInsAll / totalKyokusAll) * 100) : 0;
+    const avgRiichiRate = totalKyokusAll > 0 ? round1((totalRiichisAll / totalKyokusAll) * 100) : 0;
+    const avgFuroRate = totalKyokusAll > 0 ? round1((totalFuroAll / totalKyokusAll) * 100) : 0;
+    const avgWinScore = totalWinsAll > 0 ? Math.round(totalWinPtsAll / totalWinsAll) : 0;
+    const avgDealInScore = totalDealInsAll > 0 ? Math.round(totalDealInPtsAll / totalDealInsAll) : 0;
+
+    return {
+      totalTablesDone,
+      // Each kyoku involves 4 player-kyokus
+      uniqueKyokus: Math.round(totalKyokusAll / 4),
+      totalWinsAll,
+      totalManganAll,
+      totalYakumanAll,
+      avgWinRate,
+      avgDealInRate,
+      avgWinMinusDealIn: round1(avgWinRate - avgDealInRate),
+      avgRiichiRate,
+      avgFuroRate,
+      avgWinScore,
+      avgDealInScore,
+      mvp: pickBest(played, (r) => r.total_pt),
+      maxScoreKing: pickBest(played, (r) => r.max_score),
+      winRateKing: pickBest(withKyokus, (r) => r.win_rate ?? 0),
+      ironDefenseKing: pickBest(withKyokus, (r) => r.deal_in_rate ?? 99, true),
+      heavyCannonKing: pickBest(
+        withKyokus.filter((r) => (r.wins ?? 0) > 0),
+        (r) => r.avg_win_score ?? 0,
+      ),
+      lastAvoidKing: pickBest(
+        played,
+        (r) => r.last_avoid_rate ?? ((r.games - r.ranks_count[3]) / Math.max(1, r.games)) * 100,
+      ),
+    };
+  }, [active]);
 
   return (
     <div className="flex-1 overflow-y-auto tenhou-felt">
@@ -667,12 +810,54 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
 
             {/* === LIVE ROLLING STANDINGS TABLE (滚榜) + TRAJECTORY CHART === */}
             <div className="bg-[#091c17]/94 border border-[#245c4e]/75 rounded-2xl p-5 shadow-2xl space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-base font-black text-stone-100 flex items-center gap-2">
-                  <Award className="w-5 h-5 text-amber-400" />
-                  联赛实时积分滚榜（共 {active.standings.length} 位选手）
-                </h3>
-                <div className="text-[11px] text-stone-400 flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <h3 className="text-base font-black text-stone-100 flex items-center gap-2">
+                    <Award className="w-5 h-5 text-amber-400" />
+                    联赛实时积分滚榜（共 {active.standings.length} 位选手）
+                  </h3>
+                  <div className="inline-flex items-center bg-black/45 p-0.5 rounded-lg border border-white/10 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStandingsTab('overview');
+                        setSortBy('rank');
+                        setSortAsc(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                        standingsTab === 'overview'
+                          ? 'bg-emerald-600 text-white shadow'
+                          : 'text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      综合积分滚榜
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStandingsTab('pro_stats')}
+                      className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                        standingsTab === 'pro_stats'
+                          ? 'bg-amber-500 text-stone-950 shadow'
+                          : 'text-stone-400 hover:text-stone-200'
+                      }`}
+                    >
+                      深度局数与牌风数据
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[11px] text-stone-400 flex items-center gap-3 flex-wrap">
+                  {sortBy !== 'rank' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSortBy('rank');
+                        setSortAsc(true);
+                      }}
+                      className="text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                    >
+                      恢复默认名次排序
+                    </button>
+                  )}
                   {active.config.has_finals && active.status === 'regular' && (
                     <span className="text-emerald-300">● 前 4 名晋级决定战</span>
                   )}
@@ -685,126 +870,608 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
               <LeagueChartSvg league={active} />
 
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left border-collapse">
-                  <thead>
-                    <tr className="text-[11px] text-stone-400 border-b border-white/15">
-                      <th className="py-2 px-2">名次</th>
-                      <th className="py-2 px-2">选手</th>
-                      <th className="py-2 px-2">模型与流派</th>
-                      <th className="py-2 px-2 text-center">半庄</th>
-                      <th className="py-2 px-2 text-center">1-2-3-4</th>
-                      <th className="py-2 px-2 text-right">均顺</th>
-                      <th className="py-2 px-2 text-right">最高分</th>
-                      <th className="py-2 px-2 text-right">上轮</th>
-                      <th className="py-2 px-2 text-right">总积分 (pt)</th>
-                      <th className="py-2 px-2 text-right">距榜首</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {active.standings.map((row, idx) => {
-                      const gap = round1(row.total_pt - leaderPt);
-                      const isCutLineTop4 =
-                        active.config.has_finals && active.status === 'regular' && idx === 3;
-                      const isDemotionLine =
-                        active.standings.length >= 12 &&
-                        active.status === 'regular' &&
-                        idx === active.standings.length - 5;
-                      return (
-                        <tr
-                          key={row.player_id}
-                          className={`border-b ${
-                            isCutLineTop4
-                              ? 'border-b-2 border-b-emerald-400/75'
-                              : isDemotionLine
-                                ? 'border-b-2 border-b-red-500/65'
-                                : 'border-white/5'
-                          } ${row.is_human ? 'bg-emerald-500/15' : 'hover:bg-white/5'}`}
+                {standingsTab === 'overview' ? (
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr className="text-[11px] text-stone-400 border-b border-white/15 select-none">
+                        <th
+                          onClick={() => toggleSort('rank', true)}
+                          className="py-2 px-2 cursor-pointer hover:text-stone-200 whitespace-nowrap"
                         >
-                          <td className="py-2 px-2 font-mono whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
+                          名次 {sortBy === 'rank' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th className="py-2 px-2 whitespace-nowrap">选手</th>
+                        <th className="py-2 px-2 whitespace-nowrap">流派 / 模型</th>
+                        <th className="py-2 px-1.5 text-center whitespace-nowrap">半庄</th>
+                        <th className="py-2 px-1.5 text-center whitespace-nowrap">1-2-3-4</th>
+                        <th
+                          onClick={() => toggleSort('avg_rank', true)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          均顺 {sortBy === 'avg_rank' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('top_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          一位率 {sortBy === 'top_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('ren_tai_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          连对率 {sortBy === 'ren_tai_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('last_avoid_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          避四率 {sortBy === 'last_avoid_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('max_score', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          最高/均分 {sortBy === 'max_score' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th className="py-2 px-1.5 text-center whitespace-nowrap">近期顺位</th>
+                        <th
+                          onClick={() => toggleSort('last_pt', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          上轮 {sortBy === 'last_pt' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('total_pt', false)}
+                          className="py-2 px-2 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          总积分 {sortBy === 'total_pt' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th className="py-2 px-1.5 text-right whitespace-nowrap">距榜首</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedStandings.map((row, idx) => {
+                        const gap = round1(row.total_pt - leaderPt);
+                        const topRate =
+                          row.top_rate ?? (row.games > 0 ? round1((row.ranks_count[0] / row.games) * 100) : 0);
+                        const renTaiRate =
+                          row.ren_tai_rate ??
+                          (row.games > 0 ? round1(((row.ranks_count[0] + row.ranks_count[1]) / row.games) * 100) : 0);
+                        const lastAvoidRate =
+                          row.last_avoid_rate ??
+                          (row.games > 0 ? round1(((row.games - row.ranks_count[3]) / row.games) * 100) : 0);
+                        const isCutLineTop4 =
+                          sortBy === 'rank' &&
+                          sortAsc &&
+                          active.config.has_finals &&
+                          active.status === 'regular' &&
+                          idx === 3;
+                        const isDemotionLine =
+                          sortBy === 'rank' &&
+                          sortAsc &&
+                          active.standings.length >= 12 &&
+                          active.status === 'regular' &&
+                          idx === active.standings.length - 5;
+                        return (
+                          <tr
+                            key={row.player_id}
+                            className={`border-b ${
+                              isCutLineTop4
+                                ? 'border-b-2 border-b-emerald-400/75'
+                                : isDemotionLine
+                                  ? 'border-b-2 border-b-red-500/65'
+                                  : 'border-white/5'
+                            } ${row.is_human ? 'bg-emerald-500/15' : 'hover:bg-white/5'}`}
+                          >
+                            <td className="py-2 px-2 font-mono whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <span
+                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black ${
+                                    row.rank === 1
+                                      ? 'bg-amber-400 text-stone-950'
+                                      : row.rank <= 4
+                                        ? 'bg-emerald-700/80 text-emerald-100'
+                                        : 'bg-stone-800 text-stone-300'
+                                  }`}
+                                >
+                                  {row.rank}
+                                </span>
+                                {row.rank_delta > 0 && (
+                                  <span className="inline-flex items-center text-[10px] text-emerald-300 font-bold">
+                                    <ArrowUp className="w-3 h-3" />
+                                    {row.rank_delta}
+                                  </span>
+                                )}
+                                {row.rank_delta < 0 && (
+                                  <span className="inline-flex items-center text-[10px] text-red-400 font-bold">
+                                    <ArrowDown className="w-3 h-3" />
+                                    {Math.abs(row.rank_delta)}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2 px-2 font-bold text-stone-100 whitespace-nowrap">
+                              {row.name}
+                              {row.is_human && (
+                                <span className="ml-1 text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/30 text-emerald-200 border border-emerald-400/50">
+                                  本人
+                                </span>
+                              )}
+                              {row.in_finals && active.status === 'finals' && (
+                                <span className="ml-1 text-[10px] px-1.5 py-0.2 rounded bg-amber-400/25 text-amber-200 border border-amber-400/45">
+                                  决战
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-amber-200 font-semibold">
+                                  {row.style_tag}
+                                </span>
+                                <span className="text-[10px] text-stone-400 max-w-[125px] truncate">
+                                  {row.engine_label}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2 px-1.5 text-center font-mono text-stone-300">{row.games}</td>
+                            <td className="py-2 px-1.5 text-center font-mono text-[11px] text-stone-400 whitespace-nowrap">
+                              {row.ranks_count.join('-')}
+                            </td>
+                            <td className="py-2 px-1.5 text-right font-mono text-stone-200">
+                              {row.games > 0 ? row.avg_rank.toFixed(2) : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right font-mono text-amber-200">
+                              {row.games > 0 ? `${topRate.toFixed(1)}%` : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right font-mono text-emerald-300/90">
+                              {row.games > 0 ? `${renTaiRate.toFixed(1)}%` : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right font-mono text-sky-300/90">
+                              {row.games > 0 ? `${lastAvoidRate.toFixed(1)}%` : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right font-mono text-[11px] whitespace-nowrap">
+                              {row.games > 0 ? (
+                                <span title={`单场最低：${(row.min_score ?? 0).toLocaleString()} 点`}>
+                                  <span className="text-stone-100">{row.max_score.toLocaleString()}</span>
+                                  <span className="text-stone-500">
+                                    {' / '}
+                                    {(row.avg_score ?? 0).toLocaleString()}
+                                  </span>
+                                </span>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                              {row.recent_ranks && row.recent_ranks.length > 0 ? (
+                                <div className="inline-flex items-center gap-0.5">
+                                  {row.recent_ranks.slice(-5).map((rk, ri) => (
+                                    <span
+                                      key={ri}
+                                      className={`w-4 h-4 rounded text-[10px] font-mono font-black inline-flex items-center justify-center ${
+                                        rk === 1
+                                          ? 'bg-amber-400 text-stone-950'
+                                          : rk === 2
+                                            ? 'bg-emerald-600/75 text-white'
+                                            : rk === 3
+                                              ? 'bg-stone-700 text-stone-200'
+                                              : 'bg-red-900/80 text-red-200'
+                                      }`}
+                                    >
+                                      {rk}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-stone-600">-</span>
+                              )}
+                            </td>
+                            <td
+                              className={`py-2 px-1.5 text-right font-mono ${
+                                row.last_pt > 0
+                                  ? 'text-emerald-300'
+                                  : row.last_pt < 0
+                                    ? 'text-red-400'
+                                    : 'text-stone-500'
+                              }`}
+                            >
+                              {row.games > 0 ? fmtPt(row.last_pt) : '-'}
+                            </td>
+                            <td
+                              className={`py-2 px-2 text-right font-mono text-sm font-black ${
+                                row.total_pt >= 0 ? 'text-emerald-300' : 'text-red-400'
+                              }`}
+                            >
+                              {fmtPt(row.total_pt)}
+                            </td>
+                            <td className="py-2 px-1.5 text-right font-mono text-[11px] text-stone-400 whitespace-nowrap">
+                              {row.rank === 1 ? '榜首' : fmtPt(gap)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr className="text-[11px] text-stone-400 border-b border-white/15 select-none">
+                        <th
+                          onClick={() => toggleSort('rank', true)}
+                          className="py-2 px-2 cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          名次 {sortBy === 'rank' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th className="py-2 px-2 whitespace-nowrap">选手</th>
+                        <th
+                          onClick={() => toggleSort('kyokus', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          局数 {sortBy === 'kyokus' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('win_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          和牌率 {sortBy === 'win_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('deal_in_rate', true)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          放铳率 {sortBy === 'deal_in_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('win_minus_dealin', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          和铳差 {sortBy === 'win_minus_dealin' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('riichi_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          立直率 {sortBy === 'riichi_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('furo_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          副露率 {sortBy === 'furo_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('tsumo_rate', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          自摸占比 {sortBy === 'tsumo_rate' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('avg_win_score', false)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          场均和点 {sortBy === 'avg_win_score' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('avg_deal_in_score', true)}
+                          className="py-2 px-1.5 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          场均铳点 {sortBy === 'avg_deal_in_score' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('mangan_plus', false)}
+                          className="py-2 px-1.5 text-center cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          满贯+/役满 {sortBy === 'mangan_plus' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => toggleSort('total_pt', false)}
+                          className="py-2 px-2 text-right cursor-pointer hover:text-stone-200 whitespace-nowrap"
+                        >
+                          总积分 {sortBy === 'total_pt' ? (sortAsc ? '↑' : '↓') : ''}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="font-mono">
+                      {sortedStandings.map((row) => {
+                        const ky = row.kyokus ?? 0;
+                        const wmd = row.win_minus_dealin ?? 0;
+                        return (
+                          <tr
+                            key={row.player_id}
+                            className={`border-b border-white/5 ${
+                              row.is_human ? 'bg-emerald-500/15' : 'hover:bg-white/5'
+                            }`}
+                          >
+                            <td className="py-2 px-2 font-bold text-stone-200">#{row.rank}</td>
+                            <td className="py-2 px-2 font-sans whitespace-nowrap">
+                              <span className="font-bold text-stone-100">{row.name}</span>
+                              {row.is_human && (
+                                <span className="ml-1 text-[10px] px-1 py-0.2 rounded bg-emerald-500/30 text-emerald-200">
+                                  本人
+                                </span>
+                              )}
+                              <span className="ml-1.5 text-[10px] text-stone-500">{row.style_tag}</span>
+                            </td>
+                            <td className="py-2 px-1.5 text-right text-stone-300">{ky > 0 ? ky : '-'}</td>
+                            <td className="py-2 px-1.5 text-right text-emerald-300 font-semibold">
+                              {ky > 0 ? `${(row.win_rate ?? 0).toFixed(1)}%` : '-'}
+                            </td>
+                            <td
+                              className={`py-2 px-1.5 text-right font-semibold ${
+                                ky > 0 && (row.deal_in_rate ?? 0) <= 11
+                                  ? 'text-sky-300'
+                                  : ky > 0 && (row.deal_in_rate ?? 0) >= 16
+                                    ? 'text-red-400'
+                                    : 'text-stone-200'
+                              }`}
+                            >
+                              {ky > 0 ? `${(row.deal_in_rate ?? 0).toFixed(1)}%` : '-'}
+                            </td>
+                            <td
+                              className={`py-2 px-1.5 text-right font-bold ${
+                                wmd > 0 ? 'text-emerald-300' : wmd < 0 ? 'text-red-400' : 'text-stone-400'
+                              }`}
+                            >
+                              {ky > 0 ? `${wmd > 0 ? '+' : ''}${wmd.toFixed(1)}%` : '-'}
+                            </td>
+                            <td
+                              className="py-2 px-1.5 text-right text-amber-200"
+                              title={
+                                (row.riichis ?? 0) > 0
+                                  ? `立直 ${row.riichis} 次 · 立直和牌率 ${(row.riichi_win_rate ?? 0).toFixed(1)}%`
+                                  : ''
+                              }
+                            >
+                              {ky > 0 ? `${(row.riichi_rate ?? 0).toFixed(1)}%` : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right text-cyan-300/90">
+                              {ky > 0 ? `${(row.furo_rate ?? 0).toFixed(1)}%` : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right text-stone-300">
+                              {(row.wins ?? 0) > 0 ? `${(row.tsumo_rate ?? 0).toFixed(1)}%` : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right text-amber-300 font-semibold">
+                              {(row.avg_win_score ?? 0) > 0 ? row.avg_win_score!.toLocaleString() : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-right text-rose-300/90">
+                              {(row.avg_deal_in_score ?? 0) > 0 ? row.avg_deal_in_score!.toLocaleString() : '-'}
+                            </td>
+                            <td className="py-2 px-1.5 text-center text-stone-200">
+                              {ky > 0 ? (
+                                <span>
+                                  {row.mangan_plus ?? 0}
+                                  {(row.yakuman_count ?? 0) > 0 && (
+                                    <span className="ml-1 px-1 rounded bg-amber-400 text-stone-950 font-black text-[10px]">
+                                      役满×{row.yakuman_count}
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td
+                              className={`py-2 px-2 text-right font-black ${
+                                row.total_pt >= 0 ? 'text-emerald-300' : 'text-red-400'
+                              }`}
+                            >
+                              {fmtPt(row.total_pt)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+
+            {/* === LEAGUE STATISTICS HUB: PERSONAL AWARDS + YOU VS LEAGUE AVERAGE === */}
+            <div className="bg-[#091c17]/94 border border-[#245c4e]/75 rounded-2xl p-5 shadow-2xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-black text-stone-100 flex items-center gap-2">
+                  <BarChart3 className="w-5 h-5 text-emerald-400" />
+                  联赛赛季统计中心 · 单项个人赏与全联盟对比
+                </h3>
+                {leagueAnalytics && (
+                  <div className="flex items-center gap-3 text-[11px] font-mono text-stone-300 flex-wrap">
+                    <span>
+                      已完赛 <b className="text-amber-300">{leagueAnalytics.totalTablesDone}</b> 桌
+                    </span>
+                    <span>
+                      累计 <b className="text-emerald-300">{leagueAnalytics.uniqueKyokus}</b> 小局
+                    </span>
+                    <span>
+                      总和牌 <b>{leagueAnalytics.totalWinsAll}</b> 次
+                    </span>
+                    <span>
+                      满贯+ <b className="text-amber-200">{leagueAnalytics.totalManganAll}</b>
+                      {leagueAnalytics.totalYakumanAll > 0 && (
+                        <span className="ml-1 text-amber-300 font-black">
+                          · 役满 {leagueAnalytics.totalYakumanAll}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {!leagueAnalytics ? (
+                <div className="rounded-xl bg-black/25 border border-white/10 py-6 text-center text-xs text-stone-400">
+                  完成第 1 轮全桌结算后，这里将自动解锁全联赛 6 项个人赏（MVP / 最高打点 / 进攻王 / 铁壁赏 / 重炮王 / 避四王）及你的牌风均值对比！
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* 6 Pro League Individual Awards Cards */}
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                    {[
+                      {
+                        label: 'MVP 积分领跑',
+                        icon: <Trophy className="w-3.5 h-3.5 text-amber-300" />,
+                        row: leagueAnalytics.mvp,
+                        val: leagueAnalytics.mvp ? `${fmtPt(leagueAnalytics.mvp.total_pt)} pt` : '-',
+                        tone: 'border-amber-400/50 bg-amber-500/10',
+                      },
+                      {
+                        label: '最高打点赏',
+                        icon: <Zap className="w-3.5 h-3.5 text-yellow-300" />,
+                        row: leagueAnalytics.maxScoreKing,
+                        val: leagueAnalytics.maxScoreKing
+                          ? `${leagueAnalytics.maxScoreKing.max_score.toLocaleString()} 点`
+                          : '-',
+                        tone: 'border-yellow-400/40 bg-yellow-500/10',
+                      },
+                      {
+                        label: '最高和牌率',
+                        icon: <Target className="w-3.5 h-3.5 text-emerald-300" />,
+                        row: leagueAnalytics.winRateKing,
+                        val: leagueAnalytics.winRateKing
+                          ? `${(leagueAnalytics.winRateKing.win_rate ?? 0).toFixed(1)}%`
+                          : '-',
+                        tone: 'border-emerald-400/40 bg-emerald-500/10',
+                      },
+                      {
+                        label: '铁壁低铳赏',
+                        icon: <Shield className="w-3.5 h-3.5 text-sky-300" />,
+                        row: leagueAnalytics.ironDefenseKing,
+                        val: leagueAnalytics.ironDefenseKing
+                          ? `${(leagueAnalytics.ironDefenseKing.deal_in_rate ?? 0).toFixed(1)}%`
+                          : '-',
+                        tone: 'border-sky-400/40 bg-sky-500/10',
+                      },
+                      {
+                        label: '重炮均点赏',
+                        icon: <Flame className="w-3.5 h-3.5 text-orange-300" />,
+                        row: leagueAnalytics.heavyCannonKing,
+                        val: leagueAnalytics.heavyCannonKing
+                          ? `${(leagueAnalytics.heavyCannonKing.avg_win_score ?? 0).toLocaleString()} 点`
+                          : '-',
+                        tone: 'border-orange-400/40 bg-orange-500/10',
+                      },
+                      {
+                        label: '最高避四赏',
+                        icon: <Crown className="w-3.5 h-3.5 text-purple-300" />,
+                        row: leagueAnalytics.lastAvoidKing,
+                        val: leagueAnalytics.lastAvoidKing
+                          ? `${(leagueAnalytics.lastAvoidKing.last_avoid_rate ?? 0).toFixed(1)}%`
+                          : '-',
+                        tone: 'border-purple-400/40 bg-purple-500/10',
+                      },
+                    ].map((card) => (
+                      <div
+                        key={card.label}
+                        className={`rounded-xl border px-3 py-2.5 space-y-1 ${card.tone}`}
+                      >
+                        <div className="flex items-center gap-1 text-[10px] font-bold text-stone-300">
+                          {card.icon}
+                          <span className="truncate">{card.label}</span>
+                        </div>
+                        <div className="text-sm font-black text-white truncate">
+                          {card.row ? card.row.name : '-'}
+                          {card.row?.is_human && (
+                            <span className="ml-1 text-[9px] px-1 rounded bg-emerald-500/40 text-emerald-100">
+                              你
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-xs font-extrabold text-amber-200">{card.val}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* You vs League Average Technical Comparison */}
+                  {humanStanding && humanStanding.games > 0 && (
+                    <div className="rounded-xl bg-black/35 border border-white/10 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-black text-emerald-200">
+                          你的本季技术指标 vs 全联赛均值（共打 {humanStanding.games} 庄 ·{' '}
+                          {humanStanding.kyokus ?? 0} 小局）
+                        </span>
+                        <span className="text-[11px] font-mono text-stone-400">
+                          全联盟均值：和牌 {leagueAnalytics.avgWinRate.toFixed(1)}% · 放铳{' '}
+                          {leagueAnalytics.avgDealInRate.toFixed(1)}% · 立直{' '}
+                          {leagueAnalytics.avgRiichiRate.toFixed(1)}% · 副露{' '}
+                          {leagueAnalytics.avgFuroRate.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                        {[
+                          {
+                            label: '和牌率',
+                            mine: `${(humanStanding.win_rate ?? 0).toFixed(1)}%`,
+                            avg: `${leagueAnalytics.avgWinRate.toFixed(1)}%`,
+                            good: (humanStanding.win_rate ?? 0) >= leagueAnalytics.avgWinRate,
+                          },
+                          {
+                            label: '放铳率（越低越优）',
+                            mine: `${(humanStanding.deal_in_rate ?? 0).toFixed(1)}%`,
+                            avg: `${leagueAnalytics.avgDealInRate.toFixed(1)}%`,
+                            good: (humanStanding.deal_in_rate ?? 0) <= leagueAnalytics.avgDealInRate,
+                          },
+                          {
+                            label: '和铳差',
+                            mine: `${(humanStanding.win_minus_dealin ?? 0) > 0 ? '+' : ''}${(humanStanding.win_minus_dealin ?? 0).toFixed(1)}%`,
+                            avg: `${leagueAnalytics.avgWinMinusDealIn > 0 ? '+' : ''}${leagueAnalytics.avgWinMinusDealIn.toFixed(1)}%`,
+                            good: (humanStanding.win_minus_dealin ?? 0) >= leagueAnalytics.avgWinMinusDealIn,
+                          },
+                          {
+                            label: '场均和牌打点',
+                            mine: `${(humanStanding.avg_win_score ?? 0).toLocaleString()}`,
+                            avg: `${leagueAnalytics.avgWinScore.toLocaleString()}`,
+                            good: (humanStanding.avg_win_score ?? 0) >= leagueAnalytics.avgWinScore,
+                          },
+                          {
+                            label: '立直率',
+                            mine: `${(humanStanding.riichi_rate ?? 0).toFixed(1)}%`,
+                            avg: `${leagueAnalytics.avgRiichiRate.toFixed(1)}%`,
+                            good: null as boolean | null,
+                          },
+                          {
+                            label: '副露率',
+                            mine: `${(humanStanding.furo_rate ?? 0).toFixed(1)}%`,
+                            avg: `${leagueAnalytics.avgFuroRate.toFixed(1)}%`,
+                            good: null as boolean | null,
+                          },
+                          {
+                            label: '连对率（1+2位）',
+                            mine: `${(humanStanding.ren_tai_rate ?? 0).toFixed(1)}%`,
+                            avg: '50.0%',
+                            good: (humanStanding.ren_tai_rate ?? 0) >= 50.0,
+                          },
+                          {
+                            label: '避四率（1~3位）',
+                            mine: `${(humanStanding.last_avoid_rate ?? 0).toFixed(1)}%`,
+                            avg: '75.0%',
+                            good: (humanStanding.last_avoid_rate ?? 0) >= 75.0,
+                          },
+                        ].map((m) => (
+                          <div
+                            key={m.label}
+                            className="rounded-lg bg-black/40 border border-white/10 px-3 py-2 space-y-0.5"
+                          >
+                            <div className="text-[10px] text-stone-400">{m.label}</div>
+                            <div className="flex items-baseline justify-between gap-1 font-mono">
                               <span
-                                className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-black ${
-                                  row.rank === 1
-                                    ? 'bg-amber-400 text-stone-950'
-                                    : row.rank <= 4
-                                      ? 'bg-emerald-700/80 text-emerald-100'
-                                      : 'bg-stone-800 text-stone-300'
+                                className={`text-sm font-black ${
+                                  m.good === true
+                                    ? 'text-emerald-300'
+                                    : m.good === false
+                                      ? 'text-rose-300'
+                                      : 'text-amber-200'
                                 }`}
                               >
-                                {row.rank}
+                                {m.mine}
                               </span>
-                              {row.rank_delta > 0 && (
-                                <span className="inline-flex items-center text-[10px] text-emerald-300 font-bold">
-                                  <ArrowUp className="w-3 h-3" />
-                                  {row.rank_delta}
-                                </span>
-                              )}
-                              {row.rank_delta < 0 && (
-                                <span className="inline-flex items-center text-[10px] text-red-400 font-bold">
-                                  <ArrowDown className="w-3 h-3" />
-                                  {Math.abs(row.rank_delta)}
-                                </span>
-                              )}
+                              <span className="text-[10px] text-stone-500">均 {m.avg}</span>
                             </div>
-                          </td>
-                          <td className="py-2 px-2 font-bold text-stone-100 whitespace-nowrap">
-                            {row.name}
-                            {row.is_human && (
-                              <span className="ml-1.5 text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/30 text-emerald-200 border border-emerald-400/50">
-                                本人
-                              </span>
-                            )}
-                            {row.in_finals && active.status === 'finals' && (
-                              <span className="ml-1.5 text-[10px] px-1.5 py-0.2 rounded bg-amber-400/25 text-amber-200 border border-amber-400/45">
-                                决战
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-2">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-amber-200 font-semibold">
-                                {row.style_tag}
-                              </span>
-                              <span className="text-[11px] text-stone-400">{row.engine_label}</span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-2 text-center font-mono text-stone-300">{row.games}</td>
-                          <td className="py-2 px-2 text-center font-mono text-[11px] text-stone-400">
-                            {row.ranks_count.join('-')}
-                          </td>
-                          <td className="py-2 px-2 text-right font-mono text-stone-200">
-                            {row.games > 0 ? row.avg_rank.toFixed(2) : '-'}
-                          </td>
-                          <td className="py-2 px-2 text-right font-mono text-stone-300">
-                            {row.max_score > 0 ? row.max_score.toLocaleString() : '-'}
-                          </td>
-                          <td
-                            className={`py-2 px-2 text-right font-mono ${
-                              row.last_pt > 0
-                                ? 'text-emerald-300'
-                                : row.last_pt < 0
-                                  ? 'text-red-400'
-                                  : 'text-stone-500'
-                            }`}
-                          >
-                            {row.games > 0 ? fmtPt(row.last_pt) : '-'}
-                          </td>
-                          <td
-                            className={`py-2 px-2 text-right font-mono text-sm font-black ${
-                              row.total_pt >= 0 ? 'text-emerald-300' : 'text-red-400'
-                            }`}
-                          >
-                            {fmtPt(row.total_pt)}
-                          </td>
-                          <td className="py-2 px-2 text-right font-mono text-[11px] text-stone-400">
-                            {idx === 0 ? '榜首' : fmtPt(gap)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* === COMPLETED ROUNDS LOG === */}

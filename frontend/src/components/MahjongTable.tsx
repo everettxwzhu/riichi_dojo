@@ -1795,79 +1795,115 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="max-h-[210px] overflow-y-auto">
+                  <div className="max-h-[220px] overflow-y-auto">
                     <table className="w-full text-xs text-left border-collapse">
                       <thead>
                         <tr className="text-[10px] text-stone-400 border-b border-white/10">
-                          <th className="py-1 px-2">排名</th>
-                          <th className="py-1 px-2">选手</th>
-                          <th className="py-1 px-2 text-right">本轮</th>
-                          <th className="py-1 px-2 text-right">累计 pt</th>
-                          <th className="py-1 px-2 text-right">均顺</th>
+                          <th className="py-1 px-1.5">排名</th>
+                          <th className="py-1 px-1.5">选手</th>
+                          <th className="py-1 px-1.5 text-right">本轮</th>
+                          <th className="py-1 px-1.5 text-right">累计 pt</th>
+                          <th className="py-1 px-1.5 text-right">距榜首</th>
+                          <th className="py-1 px-1.5 text-right">均顺</th>
+                          <th className="py-1 px-1.5 text-right">连对/避四</th>
+                          <th className="py-1 px-1.5 text-right">和/铳率</th>
                         </tr>
                       </thead>
                       <tbody className="font-mono">
-                        {liveLeagueInfo.all_standings.map((row) => (
-                          <tr
-                            key={row.player_id}
-                            className={`border-b border-white/5 ${
-                              row.is_human
-                                ? 'bg-amber-500/15 font-bold'
-                                : row.rank === 4
-                                  ? 'border-b-amber-400/45'
-                                  : ''
-                            }`}
-                          >
-                            <td className="py-1.5 px-2 whitespace-nowrap">
-                              <span className="font-bold text-stone-100">#{row.rank}</span>
-                              {row.rank_delta > 0 && (
-                                <span className="ml-1 inline-flex items-center text-[10px] text-emerald-300">
-                                  <ArrowUp className="w-2.5 h-2.5" />
-                                  {row.rank_delta}
-                                </span>
-                              )}
-                              {row.rank_delta < 0 && (
-                                <span className="ml-1 inline-flex items-center text-[10px] text-red-400">
-                                  <ArrowDown className="w-2.5 h-2.5" />
-                                  {Math.abs(row.rank_delta)}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-1.5 px-2 font-sans">
-                              <span className={row.is_human ? 'text-amber-200' : 'text-stone-100'}>
-                                {row.name}
-                              </span>
-                              <span className="ml-1.5 text-[10px] text-stone-500">{row.style_tag}</span>
-                            </td>
-                            <td
-                              className={`py-1.5 px-2 text-right ${
-                                row.last_pt > 0
-                                  ? 'text-emerald-300'
-                                  : row.last_pt < 0
-                                    ? 'text-red-400'
-                                    : 'text-stone-500'
-                              }`}
-                            >
-                              {row.last_pt > 0 ? '+' : ''}
-                              {row.last_pt.toFixed(1)}
-                            </td>
-                            <td
-                              className={`py-1.5 px-2 text-right font-bold ${
-                                row.total_pt > 0
-                                  ? 'text-emerald-300'
-                                  : row.total_pt < 0
-                                    ? 'text-red-400'
-                                    : 'text-stone-300'
-                              }`}
-                            >
-                              {row.total_pt > 0 ? '+' : ''}
-                              {row.total_pt.toFixed(1)}
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-stone-300">
-                              {row.games > 0 ? row.avg_rank.toFixed(2) : '-'}
-                            </td>
-                          </tr>
-                        ))}
+                        {(() => {
+                          const topPt = liveLeagueInfo.all_standings[0]?.total_pt ?? 0;
+                          return liveLeagueInfo.all_standings.map((row) => {
+                            const gap = Math.round((row.total_pt - topPt) * 10) / 10;
+                            const rt =
+                              row.ren_tai_rate ??
+                              (row.games > 0
+                                ? Math.round(((row.ranks_count[0] + row.ranks_count[1]) / row.games) * 1000) / 10
+                                : 0);
+                            const la =
+                              row.last_avoid_rate ??
+                              (row.games > 0
+                                ? Math.round(((row.games - row.ranks_count[3]) / row.games) * 1000) / 10
+                                : 0);
+                            return (
+                              <tr
+                                key={row.player_id}
+                                className={`border-b border-white/5 ${
+                                  row.is_human
+                                    ? 'bg-amber-500/15 font-bold'
+                                    : row.rank === 4
+                                      ? 'border-b-amber-400/45'
+                                      : ''
+                                }`}
+                              >
+                                <td className="py-1.5 px-1.5 whitespace-nowrap">
+                                  <span className="font-bold text-stone-100">#{row.rank}</span>
+                                  {row.rank_delta > 0 && (
+                                    <span className="ml-1 inline-flex items-center text-[10px] text-emerald-300">
+                                      <ArrowUp className="w-2.5 h-2.5" />
+                                      {row.rank_delta}
+                                    </span>
+                                  )}
+                                  {row.rank_delta < 0 && (
+                                    <span className="ml-1 inline-flex items-center text-[10px] text-red-400">
+                                      <ArrowDown className="w-2.5 h-2.5" />
+                                      {Math.abs(row.rank_delta)}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-1.5 font-sans whitespace-nowrap">
+                                  <span className={row.is_human ? 'text-amber-200' : 'text-stone-100'}>
+                                    {row.name}
+                                  </span>
+                                  <span className="ml-1 text-[10px] text-stone-500">{row.style_tag}</span>
+                                </td>
+                                <td
+                                  className={`py-1.5 px-1.5 text-right ${
+                                    row.last_pt > 0
+                                      ? 'text-emerald-300'
+                                      : row.last_pt < 0
+                                        ? 'text-red-400'
+                                        : 'text-stone-500'
+                                  }`}
+                                >
+                                  {row.last_pt > 0 ? '+' : ''}
+                                  {row.last_pt.toFixed(1)}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-1.5 text-right font-bold ${
+                                    row.total_pt > 0
+                                      ? 'text-emerald-300'
+                                      : row.total_pt < 0
+                                        ? 'text-red-400'
+                                        : 'text-stone-300'
+                                  }`}
+                                >
+                                  {row.total_pt > 0 ? '+' : ''}
+                                  {row.total_pt.toFixed(1)}
+                                </td>
+                                <td className="py-1.5 px-1.5 text-right text-[11px] text-stone-400">
+                                  {row.rank === 1 ? '榜首' : `${gap > 0 ? '+' : ''}${gap.toFixed(1)}`}
+                                </td>
+                                <td className="py-1.5 px-1.5 text-right text-stone-300">
+                                  {row.games > 0 ? row.avg_rank.toFixed(2) : '-'}
+                                </td>
+                                <td className="py-1.5 px-1.5 text-right text-[11px] text-stone-300 whitespace-nowrap">
+                                  {row.games > 0 ? `${rt.toFixed(0)}%/${la.toFixed(0)}%` : '-'}
+                                </td>
+                                <td className="py-1.5 px-1.5 text-right text-[11px] whitespace-nowrap">
+                                  {(row.kyokus ?? 0) > 0 ? (
+                                    <>
+                                      <span className="text-emerald-300">{(row.win_rate ?? 0).toFixed(1)}%</span>
+                                      <span className="text-stone-500">/</span>
+                                      <span className="text-rose-300">{(row.deal_in_rate ?? 0).toFixed(1)}%</span>
+                                    </>
+                                  ) : (
+                                    <span className="text-stone-500">-</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
                       </tbody>
                     </table>
                   </div>
