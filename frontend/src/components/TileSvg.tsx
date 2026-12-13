@@ -2,7 +2,7 @@ import React from 'react';
 
 interface TileSvgProps {
   pai: string; // '1m'..'9m', '5mr', '1p'..'9p', '5pr', '1s'..'9s', '5sr', 'E','S','W','N','P','F','C', or 'back'
-  size?: 'xs' | 'sm' | 'river' | 'md' | 'lg' | 'hand';
+  size?: 'xs' | 'meld' | 'sm' | 'river' | 'md' | 'lg' | 'hand';
   rotated?: boolean;
   dimmed?: boolean;
   highlight?: 'none' | 'coach' | 'riichi' | 'last' | 'selected';
@@ -11,6 +11,7 @@ interface TileSvgProps {
 
 const SIZE_MAP = {
   xs: { w: 24, h: 33, r: 3, rim: 2 },
+  meld: { w: 31, h: 42, r: 3.5, rim: 2.5 },
   sm: { w: 34, h: 46, r: 4, rim: 2.5 },
   river: { w: 38, h: 50, r: 4.5, rim: 3 },
   md: { w: 42, h: 56, r: 5, rim: 3 },

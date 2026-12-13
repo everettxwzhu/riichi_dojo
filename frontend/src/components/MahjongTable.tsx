@@ -342,8 +342,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
 
   const hoveredHint = showHelpers && hoveredTile ? discardHints[hoveredTile] : undefined;
 
-  // Slight compact sizing for bottom hand only when player has 3-4 open melds so all tiles fit cleanly
-  const bottomHandSize: 'hand' | 'lg' = (pBottom?.melds.length || 0) >= 3 ? 'lg' : 'hand';
+  // Keep bottom hand at full Tenhou `hand` size (62x86) even with 3-4 melds
+  // (each meld removes 3 hand tiles, so total row width stays well inside 1016px!).
+  const bottomHandSize: 'hand' = 'hand';
 
   return (
     <div
@@ -439,7 +440,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
 
         {/* === TOP OPPONENT (对家) === */}
         {pTop && (
-          <div className="absolute top-[6px] left-1/2 -translate-x-1/2 z-10 flex items-end gap-3">
+          <div className="absolute top-[6px] left-1/2 -translate-x-1/2 z-20 flex items-start gap-3">
             <div className="flex items-center gap-[2px]">
               {pTop.drawn_tile && (
                 <div className="mr-2">
@@ -457,7 +458,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   ))}
             </div>
             {pTop.melds.length > 0 && (
-              <MeldStrip melds={pTop.melds} ownerSeat={pTop.seat} tileSize="xs" playerNames={playerNames} />
+              <MeldStrip melds={pTop.melds} ownerSeat={pTop.seat} tileSize="meld" playerNames={playerNames} />
             )}
           </div>
         )}
@@ -476,9 +477,9 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
           </div>
         )}
 
-        {/* === LEFT OPPONENT (上家) — hugging left river tightly like Tenhou === */}
+        {/* === LEFT OPPONENT (上家) — hugging left river cleanly while giving melds 144px clear room === */}
         {pLeft && (
-          <div className="absolute left-[142px] top-[330px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
+          <div className="absolute left-[156px] top-[336px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
             <div className="flex flex-col gap-[2px]">
               {showOpponentFaces && pLeft.hand.length > 0 ? (
                 <>
@@ -522,16 +523,16 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             {pLeft.melds.length > 0 && (
               <div className="flex flex-col items-start gap-2">
                 {pLeft.melds.map((m, i) => (
-                  <MeldStrip key={i} melds={[m]} ownerSeat={pLeft.seat} tileSize="xs" playerNames={playerNames} />
+                  <MeldStrip key={i} melds={[m]} ownerSeat={pLeft.seat} tileSize="meld" playerNames={playerNames} />
                 ))}
               </div>
             )}
           </div>
         )}
 
-        {/* === RIGHT OPPONENT (下家) — hugging right river tightly like Tenhou === */}
+        {/* === RIGHT OPPONENT (下家) — hugging right river cleanly while giving melds 144px clear room === */}
         {pRight && (
-          <div className="absolute right-[142px] top-[330px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
+          <div className="absolute right-[156px] top-[336px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
             <div className="flex flex-col gap-[2px]">
               {showOpponentFaces && pRight.hand.length > 0 ? (
                 <>
@@ -575,7 +576,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             {pRight.melds.length > 0 && (
               <div className="flex flex-col items-end gap-2">
                 {pRight.melds.map((m, i) => (
-                  <MeldStrip key={i} melds={[m]} ownerSeat={pRight.seat} tileSize="xs" playerNames={playerNames} />
+                  <MeldStrip key={i} melds={[m]} ownerSeat={pRight.seat} tileSize="meld" playerNames={playerNames} />
                 ))}
               </div>
             )}
@@ -1120,7 +1121,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               <MeldStrip
                 melds={pBottom.melds}
                 ownerSeat={pBottom.seat}
-                tileSize={pBottom.melds.length >= 3 ? 'sm' : 'river'}
+                tileSize="river"
                 playerNames={playerNames}
               />
             </div>

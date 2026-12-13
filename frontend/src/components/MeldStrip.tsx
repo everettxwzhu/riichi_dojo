@@ -13,7 +13,7 @@ export interface MeldLike {
 interface MeldStripProps {
   melds: MeldLike[];
   ownerSeat?: number;
-  tileSize?: 'xs' | 'sm' | 'river' | 'md';
+  tileSize?: 'xs' | 'meld' | 'sm' | 'river' | 'md';
   /** Optional player names (indexed 0..3) for rich hover tooltips */
   playerNames?: string[];
   className?: string;
