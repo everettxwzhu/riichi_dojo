@@ -62,7 +62,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   const [replay, setReplay] = useState<ReplayData | null>(null);
   const [frameIdx, setFrameIdx] = useState(0);
   const [perspectiveSeat, setPerspectiveSeat] = useState(0);
-  const [revealAll, setRevealAll] = useState(true);
+  const [revealAll, setRevealAll] = useState(false);
 
   const reviewEngines = useMemo(
     () => engines.filter((e) => e.available && e.supports_review),

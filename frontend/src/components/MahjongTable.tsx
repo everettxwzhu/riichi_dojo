@@ -271,6 +271,11 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   const pLeft = players[(perspectiveSeat + 3) % 4];
   const playerNames = useMemo(() => players.map((p) => p.name), [players]);
   const myScore = pBottom?.score ?? 25000;
+  // Strictly honor `revealAllHands` in replay mode (where frame data always carries all 4 hands!)
+  const showOpponentFaces =
+    status === 'replay'
+      ? revealAllHands
+      : revealAllHands || status === 'round_end' || status === 'game_end';
 
   // Fix #2: Strictly match discardable tiles by exact tile_id (`tid`), NEVER by `pai` string!
   // Prevents clicking an identical tile in hand when only `drawn_tile` is legal (e.g., after Riichi).
@@ -438,14 +443,14 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             <div className="flex items-center gap-[2px]">
               {pTop.drawn_tile && (
                 <div className="mr-2">
-                  {revealAllHands || pTop.hand.length > 0 ? (
+                  {showOpponentFaces && pTop.hand.length > 0 ? (
                     <TileSvg pai={pTop.drawn_tile.pai} size="sm" />
                   ) : (
                     <TopStandingTile />
                   )}
                 </div>
               )}
-              {revealAllHands || pTop.hand.length > 0
+              {showOpponentFaces && pTop.hand.length > 0
                 ? pTop.hand.map((t, i) => <TileSvg key={i} pai={t.pai} size="sm" />)
                 : Array.from({ length: Math.max(0, pTop.hand_count - (pTop.drawn_tile ? 1 : 0)) }).map((_, i) => (
                     <TopStandingTile key={i} />
@@ -475,7 +480,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
         {pLeft && (
           <div className="absolute left-[142px] top-[330px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
             <div className="flex flex-col gap-[2px]">
-              {revealAllHands || pLeft.hand.length > 0 ? (
+              {showOpponentFaces && pLeft.hand.length > 0 ? (
                 <>
                   {pLeft.hand.map((t, i) => (
                     <TileSvg key={i} pai={t.pai} size="sm" rotated />
@@ -487,7 +492,16 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   )}
                 </>
               ) : (
-                Array.from({ length: pLeft.hand_count }).map((_, i) => <SideStandingTile key={i} />)
+                <>
+                  {Array.from({ length: Math.max(0, pLeft.hand_count - (pLeft.drawn_tile ? 1 : 0)) }).map((_, i) => (
+                    <SideStandingTile key={i} />
+                  ))}
+                  {pLeft.drawn_tile && (
+                    <div className="mt-1.5">
+                      <SideStandingTile />
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -519,7 +533,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
         {pRight && (
           <div className="absolute right-[142px] top-[330px] -translate-y-1/2 z-10 flex flex-col items-center gap-2">
             <div className="flex flex-col gap-[2px]">
-              {revealAllHands || pRight.hand.length > 0 ? (
+              {showOpponentFaces && pRight.hand.length > 0 ? (
                 <>
                   {pRight.drawn_tile && (
                     <div className="mb-1.5">
@@ -531,7 +545,16 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   ))}
                 </>
               ) : (
-                Array.from({ length: pRight.hand_count }).map((_, i) => <SideStandingTile key={i} />)
+                <>
+                  {pRight.drawn_tile && (
+                    <div className="mb-1.5">
+                      <SideStandingTile />
+                    </div>
+                  )}
+                  {Array.from({ length: Math.max(0, pRight.hand_count - (pRight.drawn_tile ? 1 : 0)) }).map((_, i) => (
+                    <SideStandingTile key={i} />
+                  ))}
+                </>
               )}
             </div>
           </div>
