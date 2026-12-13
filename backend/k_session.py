@@ -36,8 +36,12 @@ class KRulesConfig(BaseModel):
     total_hanchans: int = 4  # 一节包含多少个半庄（2/4/6/8）
     mode: Literal["4p-red-half", "4p-red-east"] = "4p-red-half"
     rule_preset: Literal["tenhou", "majsoul", "mleague"] = "majsoul"
+    seat_engines: list[str] = Field(default_factory=lambda: ["human", "mortal", "akochan", "balanced"])
+    first_dealer_mode: Literal["random", "rotate", "fixed_east"] = "random"
+    random_first_dealer: bool = True
+    codename_style: str = "random"
     opponent_tier: Literal["casual", "parlor", "strong"] = "parlor"
-    ai_delay_ms: int = 580
+    ai_delay_ms: int = 680
 
 
 K_PRESETS: list[dict[str, Any]] = [

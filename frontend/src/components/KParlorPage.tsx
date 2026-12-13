@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -16,9 +16,16 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api } from '../api';
-import type { KRulesConfig, KSessionOverviewResponse, KSessionRecord } from '../types';
+import {
+  CODENAME_STYLE_OPTIONS,
+  type EngineInfo,
+  type KRulesConfig,
+  type KSessionOverviewResponse,
+  type KSessionRecord,
+} from '../types';
 
 interface KParlorPageProps {
+  engines: EngineInfo[];
   onStartSession: (rules: KRulesConfig) => Promise<void> | void;
   onContinueSession: (sessionId: string) => Promise<void> | void;
 }
@@ -39,8 +46,12 @@ const DEFAULT_RULES: KRulesConfig = {
   total_hanchans: 4,
   mode: '4p-red-half',
   rule_preset: 'majsoul',
+  seat_engines: ['human', 'balanced', 'efficiency', 'balanced'],
+  first_dealer_mode: 'random',
+  random_first_dealer: true,
+  codename_style: 'random',
   opponent_tier: 'parlor',
-  ai_delay_ms: 560,
+  ai_delay_ms: 680,
 };
 
 function fmtYen(n: number, withPlus = true): string {
@@ -141,7 +152,18 @@ const SessionChartSvg: React.FC<{ session: KSessionRecord }> = ({ session }) => 
   );
 };
 
-export const KParlorPage: React.FC<KParlorPageProps> = ({ onStartSession, onContinueSession }) => {
+export const KParlorPage: React.FC<KParlorPageProps> = ({
+  engines,
+  onStartSession,
+  onContinueSession,
+}) => {
+  const available = useMemo(() => engines.filter((e) => e.available), [engines]);
+  const availSet = useMemo(() => new Set(available.map((e) => e.id)), [available]);
+  const mortalId = available.find((e) => e.id.startsWith('mortal'))?.id || 'balanced';
+  const akoTenhou = availSet.has('akochan') ? 'akochan' : 'balanced';
+  const akoTop = availSet.has('akochan_top') ? 'akochan_top' : mortalId;
+  const akoBal = availSet.has('akochan_balanced') ? 'akochan_balanced' : akoTenhou;
+
   const [overview, setOverview] = useState<KSessionOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -149,6 +171,45 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({ onStartSession, onCont
   const [showGuide, setShowGuide] = useState(false);
   const [busy, setBusy] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const initEnginesRef = useRef(false);
+
+  // Sync default seat models to real installed Mortal / Akochan engines once loaded
+  useEffect(() => {
+    if (!available.length) return;
+    if (!initEnginesRef.current) {
+      initEnginesRef.current = true;
+      setRules((prev) => ({
+        ...prev,
+        seat_engines: ['human', mortalId, akoTenhou, akoTop],
+      }));
+      return;
+    }
+    setRules((prev) => {
+      const cur = prev.seat_engines && prev.seat_engines.length === 4
+        ? prev.seat_engines
+        : ['human', mortalId, akoTenhou, akoTop];
+      const next = cur.map((id, idx) => {
+        if (idx === 0) return 'human';
+        if (availSet.has(id)) return id;
+        return idx === 2 ? akoTenhou : idx === 3 ? akoTop : mortalId;
+      });
+      return { ...prev, seat_engines: next };
+    });
+  }, [available, availSet, mortalId, akoTenhou, akoTop]);
+
+  const applyEnginePreset = (preset: 'mix' | 'all_mortal' | 'all_ako' | 'casual') => {
+    let seats: string[];
+    if (preset === 'mix') {
+      seats = ['human', mortalId, akoTenhou, akoTop];
+    } else if (preset === 'all_mortal') {
+      seats = ['human', mortalId, mortalId, mortalId];
+    } else if (preset === 'all_ako') {
+      seats = ['human', akoTenhou, akoBal, akoTop];
+    } else {
+      seats = ['human', 'balanced', 'efficiency', 'tsumogiri'];
+    }
+    setRules((prev) => ({ ...prev, seat_engines: seats }));
+  };
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -190,7 +251,14 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({ onStartSession, onCont
   }, [rules]);
 
   const handleApplyPreset = (presetRules: KRulesConfig) => {
-    setRules({ ...presetRules });
+    setRules((prev) => ({
+      ...presetRules,
+      seat_engines: prev.seat_engines,
+      first_dealer_mode: prev.first_dealer_mode ?? 'random',
+      random_first_dealer: prev.random_first_dealer ?? true,
+      codename_style: prev.codename_style ?? 'random',
+      ai_delay_ms: prev.ai_delay_ms,
+    }));
   };
 
   const handleLaunchNew = async () => {
@@ -626,10 +694,10 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({ onStartSession, onCont
               </div>
             </div>
 
-            {/* Col 3: Session Length, Mode, Opponents & Live Risk Preview */}
+            {/* Col 3: Session Length, Mode, First Dealer & Live Risk Preview */}
             <div className="space-y-3 bg-black/25 rounded-xl p-3.5 border border-white/10 flex flex-col justify-between">
               <div className="space-y-3">
-                <div className="font-bold text-amber-200">本节长度 & 对手</div>
+                <div className="font-bold text-amber-200">本节长度 & 起家规则</div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <div className="text-[11px] text-stone-400 mb-1">一节局数</div>
@@ -677,22 +745,60 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({ onStartSession, onCont
                 </div>
 
                 <div>
-                  <div className="text-[11px] text-stone-400 mb-1">同桌对手强度</div>
+                  <div className="text-[11px] text-stone-400 mb-1">起家分配（不固定东起）</div>
                   <div className="grid grid-cols-3 gap-1">
                     {(
                       [
-                        ['casual', '休闲局'],
-                        ['parlor', '雀庄实战'],
-                        ['strong', 'Mortal强敌'],
+                        ['random', '每庄随机'],
+                        ['rotate', '轮流东南西北'],
+                        ['fixed_east', '固定东起'],
                       ] as const
-                    ).map(([t, lbl]) => (
+                    ).map(([mode, lbl]) => {
+                      const activeMode = rules.first_dealer_mode ?? 'random';
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() =>
+                            setRules((prev) => ({
+                              ...prev,
+                              first_dealer_mode: mode,
+                              random_first_dealer: mode === 'random',
+                            }))
+                          }
+                          className={`py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                            activeMode === mode
+                              ? 'bg-emerald-600 text-white border-emerald-400'
+                              : 'bg-black/35 text-stone-300 border-white/10'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-stone-400 mb-1">
+                    <span>AI 出牌节奏</span>
+                    <span className="font-mono text-stone-300">{rules.ai_delay_ms} ms</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        [380, '较快'],
+                        [680, '标准'],
+                        [1050, '舒缓'],
+                      ] as const
+                    ).map(([ms, lbl]) => (
                       <button
-                        key={t}
+                        key={ms}
                         type="button"
-                        onClick={() => setRules((prev) => ({ ...prev, opponent_tier: t }))}
+                        onClick={() => setRules((prev) => ({ ...prev, ai_delay_ms: ms }))}
                         className={`py-1 rounded text-[11px] font-semibold border cursor-pointer ${
-                          rules.opponent_tier === t
-                            ? 'bg-amber-500/25 text-amber-200 border-amber-400/70'
+                          rules.ai_delay_ms === ms
+                            ? 'bg-emerald-600 text-white border-emerald-400'
                             : 'bg-black/35 text-stone-300 border-white/10'
                         }`}
                       >
@@ -730,6 +836,97 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({ onStartSession, onCont
                   </span>
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Opponents Engine Picker — identical to regular LobbyPage */}
+          <div className="space-y-2.5 pt-3 border-t border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-xs font-bold text-amber-200">对手引擎配置（与常规对局同款）</span>
+                <select
+                  value={rules.codename_style || 'random'}
+                  onChange={(e) => setRules((prev) => ({ ...prev, codename_style: e.target.value }))}
+                  className="bg-[#152520] border border-white/15 rounded-md px-2 py-0.5 text-[11px] text-stone-200"
+                  title="四家代号风格"
+                >
+                  {CODENAME_STYLE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      代号：{opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => applyEnginePreset('mix')}
+                  className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-emerald-200 cursor-pointer"
+                >
+                  强力混战
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyEnginePreset('all_mortal')}
+                  className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 cursor-pointer"
+                >
+                  全员 Mortal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyEnginePreset('all_ako')}
+                  className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 cursor-pointer"
+                >
+                  全员 Akochan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyEnginePreset('casual')}
+                  className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-stone-400 cursor-pointer"
+                >
+                  轻松练习
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {(
+                [
+                  [0, '自家（按起家规则分风）'],
+                  [1, '下家'],
+                  [2, '对家'],
+                  [3, '上家'],
+                ] as const
+              ).map(([seat, label]) => {
+                const curSeats =
+                  rules.seat_engines && rules.seat_engines.length === 4
+                    ? rules.seat_engines
+                    : ['human', mortalId, akoTenhou, akoTop];
+                return (
+                  <div key={seat} className="bg-black/30 border border-white/10 rounded-xl p-2.5">
+                    <div className="text-[11px] text-stone-400 mb-1.5">{label}</div>
+                    {seat === 0 ? (
+                      <div className="text-xs font-bold text-emerald-300 py-1">你（亲自出牌）</div>
+                    ) : (
+                      <select
+                        value={curSeats[seat]}
+                        onChange={(e) => {
+                          const next = [...curSeats];
+                          next[seat] = e.target.value;
+                          setRules((prev) => ({ ...prev, seat_engines: next }));
+                        }}
+                        className="w-full bg-[#122520] border border-white/15 rounded-lg px-2 py-1 text-xs text-stone-100"
+                      >
+                        {available.map((eng) => (
+                          <option key={eng.id} value={eng.id}>
+                            {eng.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 

@@ -674,6 +674,7 @@ export default function App() {
 
       {view === 'parlor' && (
         <KParlorPage
+          engines={engines}
           onStartSession={handleStartKSession}
           onContinueSession={handleContinueKSession}
         />

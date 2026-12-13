@@ -865,6 +865,10 @@ export interface KRulesConfig {
   total_hanchans: number;
   mode: '4p-red-half' | '4p-red-east';
   rule_preset: 'tenhou' | 'majsoul' | 'mleague';
+  seat_engines?: string[];
+  first_dealer_mode?: 'random' | 'rotate' | 'fixed_east';
+  random_first_dealer?: boolean;
+  codename_style?: string;
   opponent_tier: 'casual' | 'parlor' | 'strong';
   ai_delay_ms: number;
 }

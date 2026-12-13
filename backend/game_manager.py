@@ -295,6 +295,7 @@ class GameSession:
         arcade_info: Optional[dict[str, Any]] = None,
         k_session_id: Optional[str] = None,
         k_rules: Optional[KRulesConfig] = None,
+        first_dealer_override: Optional[int] = None,
     ):
         self.game_id = game_id_override or uuid.uuid4().hex[:10]
         self.config = config
@@ -310,12 +311,15 @@ class GameSession:
         if prebuilt_env is not None:
             self.env, self.obs_dict = prebuilt_env
         else:
-            self.env = riichi_engine.RiichiEnv(
-                game_mode=config.mode,
-                seed=str(config.seed) if config.seed is not None else None,
-                rule=_build_rule_config(config.rule_preset, config.mode),
-                random_first_dealer=config.random_first_dealer,
-            )
+            env_kwargs: dict[str, Any] = {
+                "game_mode": config.mode,
+                "seed": str(config.seed) if config.seed is not None else None,
+                "rule": _build_rule_config(config.rule_preset, config.mode),
+                "random_first_dealer": config.random_first_dealer,
+            }
+            if first_dealer_override is not None:
+                env_kwargs["first_dealer"] = int(first_dealer_override) % 4
+            self.env = riichi_engine.RiichiEnv(**env_kwargs)
             self.obs_dict = self.env.reset()
         self._mjai_log: list[dict[str, Any]] = list(prior_mjai_log) if prior_mjai_log else []
         self._env_log_cursor: int = 0
@@ -2037,6 +2041,17 @@ class GameManager:
         )
         return ["balanced", ako, "efficiency"]
 
+    def _resolve_k_seat_engines(self, rules: KRulesConfig) -> list[str]:
+        avail_ids = {e.id for e in list_engines() if e.available}
+        if len(rules.seat_engines) == 4:
+            resolved = ["human"]
+            for s in range(1, 4):
+                eid = rules.seat_engines[s]
+                resolved.append(eid if eid in avail_ids else "balanced")
+            return resolved
+        opp = self._resolve_k_opponents(rules.opponent_tier)
+        return ["human", opp[0], opp[1], opp[2]]
+
     async def _launch_k_hanchan(
         self,
         k_sess: dict[str, Any],
@@ -2048,16 +2063,31 @@ class GameManager:
             await old.close()
 
         rules = KRulesConfig(**k_sess["rules"])
-        opp = self._resolve_k_opponents(rules.opponent_tier)
+        seat_engines = self._resolve_k_seat_engines(rules)
+
+        # Resolve first dealer according to user choice: random / rotate (E->S->W->N) / fixed_east
+        fd_mode = rules.first_dealer_mode
+        if fd_mode == "rotate":
+            # Seat 0 plays East on hanchan 1, South on 2, West on 3, North on 4, ...
+            first_dealer_override: Optional[int] = (4 - ((hanchan_index - 1) % 4)) % 4
+            rand_dealer = False
+        elif fd_mode == "fixed_east" or not rules.random_first_dealer:
+            first_dealer_override = 0
+            rand_dealer = False
+        else:
+            first_dealer_override = None
+            rand_dealer = True
+
         cfg = GameConfig(
             mode=rules.mode,
             rule_preset=rules.rule_preset,
-            random_first_dealer=True,
+            random_first_dealer=rand_dealer,
             human_seat=0,
-            seat_engines=["human", opp[0], opp[1], opp[2]],
+            seat_engines=seat_engines,
             coach_engine="balanced",
             coach_mode="off",
             ai_delay_ms=max(120, min(1200, int(rules.ai_delay_ms))),
+            codename_style=rules.codename_style,
         )
         session = GameSession(
             cfg,
@@ -2066,13 +2096,14 @@ class GameManager:
             persist_replay=False,
             k_session_id=k_sess["session_id"],
             k_rules=rules,
+            first_dealer_override=first_dealer_override,
         )
         k_session_store.attach_game(k_sess["session_id"], session.game_id, hanchan_index)
         self.sessions[session.game_id] = session
         return session
 
     async def create_k_session(self, rules: KRulesConfig) -> tuple[dict[str, Any], GameSession]:
-        pack = resolve_seat_codenames("izakaya")
+        pack = resolve_seat_codenames(rules.codename_style or "random")
         names = [f"{pack[0]}(你)", pack[1], pack[2], pack[3]]
         k_sess = k_session_store.create_session(rules, names)
         game_sess = await self._launch_k_hanchan(k_sess, hanchan_index=1)
