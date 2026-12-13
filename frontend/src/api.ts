@@ -1,4 +1,6 @@
 import type {
+  ArcadeCatalogResponse,
+  ArcadeInfo,
   CareerStats,
   ChinitsuGrade,
   ChinitsuProblem,
@@ -340,6 +342,18 @@ export const api = {
   deleteAccount: (accountId: string) =>
     jsonFetch<{ deleted: boolean }>(`/api/stats/accounts/${encodeURIComponent(accountId)}`, {
       method: 'DELETE',
+    }),
+
+  // Yaku & Yakuman Arcade Playground
+  getArcadeScenarios: () => jsonFetch<ArcadeCatalogResponse>('/api/arcade/scenarios'),
+  startArcadeGame: (payload: {
+    scenario_id: string;
+    difficulty?: 'easy' | 'normal' | 'hard';
+    ai_delay_ms?: number;
+  }) =>
+    jsonFetch<{ game_id: string; arcade_info: ArcadeInfo; state: TableState }>('/api/arcade/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };
 

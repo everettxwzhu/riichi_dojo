@@ -183,6 +183,7 @@ class TableState(BaseModel):
     game_summary: Optional[GameSummary] = None
     coach_advice: Optional[CoachAdvice] = None
     tenhou_toggles: dict[str, bool] = Field(default_factory=lambda: {"auto_win": False, "no_call": False, "auto_tsumogiri": False})
+    arcade_info: Optional[dict[str, Any]] = None
 
 
 class ReplayMeta(BaseModel):

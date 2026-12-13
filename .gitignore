@@ -33,6 +33,8 @@ data/mistake_deck.json
 data/mistake_deck.json.tmp
 data/llm_settings.json
 data/llm_settings.json.tmp
+data/yaku_collection.json
+data/yaku_collection.json.tmp
 data/server.log
 data/server.pid
 data/tenhou_mjlogs/

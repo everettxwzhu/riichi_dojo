@@ -68,6 +68,7 @@ from backend.training import (
     grade_chinitsu_answer,
     grade_nanikiru_answer,
 )
+from backend.yaku_arcade import get_arcade_catalog_payload
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -1043,6 +1044,38 @@ async def remove_account(account_id: str) -> dict[str, Any]:
     if not ok:
         raise HTTPException(status_code=404, detail="未找到该账号")
     return {"deleted": True, "account_id": account_id}
+
+
+# --- Yaku & Yakuman Playground (役满 / 名役体验馆) ---
+
+class ArcadeStartRequest(BaseModel):
+    scenario_id: str
+    difficulty: str = "easy"
+    ai_delay_ms: int = 520
+
+
+@app.get("/api/arcade/scenarios")
+async def get_arcade_scenarios() -> dict[str, Any]:
+    return get_arcade_catalog_payload()
+
+
+@app.post("/api/arcade/start")
+async def start_arcade_game(req: ArcadeStartRequest) -> dict[str, Any]:
+    try:
+        sess = await game_manager.create_arcade_game(
+            scenario_id=req.scenario_id,
+            difficulty=req.difficulty,
+            ai_delay_ms=req.ai_delay_ms,
+        )
+        return {
+            "game_id": sess.game_id,
+            "arcade_info": sess.arcade_info,
+            "state": sess.get_state().model_dump(),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"启动役满体验剧本失败: {e}")
 
 
 # Serve built React app in production mode

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Eye, Trophy } from 'lucide-react';
+import { AlertTriangle, Crown, Eye, RotateCcw, Sparkles, Trophy } from 'lucide-react';
 import { TILE_ZH, WIND_ZH } from '../api';
 import type {
+  ArcadeInfo,
   CoachAdvice,
   DiscardHint,
   DiscardItem,
@@ -47,10 +48,12 @@ interface MahjongTableProps {
   /** When true, prompts you to report han/fu/points when YOU win */
   scoreQuizEnabled?: boolean;
   caption?: string;
+  arcadeInfo?: ArcadeInfo | null;
   onAction?: (actionIndex: number) => void;
   onNextRound?: () => void;
   onToggle?: (key: keyof TenhouToggles, value: boolean) => void;
   onNewGame?: () => void;
+  onRematch?: () => void;
   onOpenReview?: (replayId: string) => void;
 }
 
@@ -184,13 +187,17 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   showHelpers = false,
   scoreQuizEnabled = true,
   caption,
+  arcadeInfo = null,
   onAction,
   onNextRound,
   onToggle,
   onNewGame,
+  onRematch,
   onOpenReview,
 }) => {
   const [showDiff, setShowDiff] = useState(false);
+  const [arcadeHintCollapsed, setArcadeHintCollapsed] = useState(false);
+  const [mysteryRevealed, setMysteryRevealed] = useState(false);
   const [hoveredTile, setHoveredTile] = useState<string | null>(null);
   const [subMenuType, setSubMenuType] = useState<'chi' | 'kan' | null>(null);
   const [activeSplash, setActiveSplash] = useState<{
@@ -231,6 +238,11 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
     }, winAnimDurationMs);
     return () => clearTimeout(timer);
   }, [winAnimKey, settledWinAnimKey, winAnimDurationMs]);
+
+  useEffect(() => {
+    setMysteryRevealed(false);
+    setArcadeHintCollapsed(false);
+  }, [arcadeInfo?.scenario_id, arcadeInfo?.mystery]);
 
   const outerRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
@@ -473,6 +485,67 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
               <span className="text-[10px] px-1.5 py-0.2 bg-gradient-to-r from-red-600 to-amber-500 text-white font-extrabold border border-amber-200/80 rounded shadow-[0_0_10px_rgba(239,68,68,0.65)]">
                 立直
               </span>
+            )}
+          </div>
+        )}
+
+        {/* === ARCADE SCENARIO GOAL FLOATING CARD (top-right, clear of all hands/rivers) === */}
+        {arcadeInfo && status === 'playing' && (
+          <div className="absolute top-[50px] right-[14px] z-20 flex flex-col items-end">
+            {arcadeHintCollapsed ? (
+              <button
+                type="button"
+                onClick={() => setArcadeHintCollapsed(false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#161206]/90 hover:bg-[#221b08]/95 border border-amber-400/50 text-[11px] font-bold text-amber-200 shadow-lg cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3 text-amber-300" />
+                {arcadeInfo.mystery && !mysteryRevealed ? '神秘役满盲盒' : `目标：${arcadeInfo.title}`}
+              </button>
+            ) : (
+              <div className="w-[214px] rounded-xl bg-[#111813]/92 border border-amber-400/50 shadow-2xl px-3 py-2.5 text-left space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-black text-amber-200 truncate">
+                    <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">
+                      {arcadeInfo.mystery && !mysteryRevealed ? '神秘役满盲盒' : arcadeInfo.title}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setArcadeHintCollapsed(true)}
+                    className="text-[10px] text-stone-400 hover:text-stone-200 cursor-pointer shrink-0"
+                  >
+                    收起
+                  </button>
+                </div>
+
+                {arcadeInfo.mystery && !mysteryRevealed ? (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-stone-300 leading-snug">
+                      观察你的手牌与进张，猜出隐藏役满并亲手胡出它！
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setMysteryRevealed(true)}
+                      className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-amber-200 font-semibold cursor-pointer"
+                    >
+                      偷看目标提示
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                        {arcadeInfo.han_badge}
+                      </span>
+                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-white/5 text-stone-300 border border-white/10">
+                        {arcadeInfo.allows_open ? '可副露' : '门前限定'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-stone-200/90 leading-snug">{arcadeInfo.goal_hint}</p>
+                  </>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1158,14 +1231,66 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
         />
       )}
 
-      {/* === GAME END OVERLAY (终局成绩) === */}
+      {/* === GAME END OVERLAY (终局成绩 / 役满体验结语) === */}
       {status === 'game_end' && gameSummary && (
         <div className="absolute inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-[480px] bg-[#0e1b17] border border-amber-500/50 rounded-2xl shadow-2xl p-6 text-stone-100">
+          <div className="w-full max-w-[490px] bg-[#0e1b17] border border-amber-500/50 rounded-2xl shadow-2xl p-6 text-stone-100">
             <div className="flex items-center gap-2.5 mb-4">
-              <Trophy className="w-6 h-6 text-amber-400" />
-              <h3 className="text-xl font-bold">对局结束 · 终局顺位</h3>
+              {arcadeInfo ? (
+                <Crown className="w-6 h-6 text-amber-300" />
+              ) : (
+                <Trophy className="w-6 h-6 text-amber-400" />
+              )}
+              <h3 className="text-xl font-bold">
+                {arcadeInfo
+                  ? arcadeInfo.achieved_target
+                    ? `圆梦成功 · ${arcadeInfo.title}`
+                    : `体验局结束 · ${arcadeInfo.title}`
+                  : '对局结束 · 终局顺位'}
+              </h3>
             </div>
+
+            {arcadeInfo && (
+              <div
+                className={`mb-4 rounded-xl border px-4 py-3 text-xs space-y-1.5 ${
+                  arcadeInfo.achieved_target
+                    ? 'bg-gradient-to-r from-amber-500/20 via-yellow-500/10 to-emerald-900/30 border-amber-400/55'
+                    : 'bg-black/35 border-white/15'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-amber-200">
+                    {arcadeInfo.mystery ? `盲盒揭晓：${arcadeInfo.title}` : `剧本：${arcadeInfo.title}`}
+                    <span className="ml-2 text-[11px] text-stone-300 font-normal">
+                      （{arcadeInfo.difficulty_label}）
+                    </span>
+                  </span>
+                  {arcadeInfo.newly_unlocked && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-stone-950">
+                      <Sparkles className="w-3 h-3" />
+                      新点亮役满图鉴！
+                    </span>
+                  )}
+                </div>
+                {arcadeInfo.achieved_target ? (
+                  <div className="text-amber-100/90">
+                    🎉 成功胡出{' '}
+                    <span className="font-bold text-amber-300">
+                      {(arcadeInfo.achieved_yaku || [arcadeInfo.title]).join(' + ')}
+                    </span>
+                    {arcadeInfo.achieved_points ? (
+                      <span className="ml-1.5 font-mono font-bold text-yellow-200">
+                        （{arcadeInfo.achieved_points.toLocaleString()} 点）
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="text-stone-300">
+                    本局尚未达成目标役型，换副新牌山再来一局试试手感吧！（提示：{arcadeInfo.goal_hint}）
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2">
               {[0, 1, 2, 3]
@@ -1204,7 +1329,17 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
             </div>
 
             <div className="mt-6 flex items-center justify-end gap-3">
-              {onOpenReview && gameSummary.replay_id && (
+              {arcadeInfo && onRematch && (
+                <button
+                  type="button"
+                  onClick={onRematch}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-extrabold text-sm bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-stone-950 shadow-lg cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  {arcadeInfo.mystery ? '再抽一个盲盒' : '再来一把此剧本'}
+                </button>
+              )}
+              {!arcadeInfo && onOpenReview && gameSummary.replay_id && (
                 <button
                   type="button"
                   onClick={() => onOpenReview(gameSummary.replay_id)}
@@ -1220,7 +1355,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   onClick={onNewGame}
                   className="px-4 py-2 rounded-lg font-semibold text-sm bg-stone-700 hover:bg-stone-600 text-white cursor-pointer"
                 >
-                  返回大厅
+                  {arcadeInfo ? '返回体验馆' : '返回大厅'}
                 </button>
               )}
             </div>

@@ -10,6 +10,7 @@ import {
   History,
   Home,
   RotateCcw,
+  Sparkles,
   Target,
 } from 'lucide-react';
 import { api, gameWsUrl } from './api';
@@ -22,16 +23,23 @@ import { ModelManagerModal } from './components/ModelManagerModal';
 import { ReviewWorkspace } from './components/ReviewWorkspace';
 import { StatsPanel } from './components/StatsPanel';
 import { TrainingDojo } from './components/TrainingDojo';
+import { YakuArcadePage } from './components/YakuArcadePage';
 import type { CoachAdvice, EngineInfo, GameConfig, RdmpPacket, TableState, TenhouToggles } from './types';
 
 export default function App() {
-  const [view, setView] = useState<'lobby' | 'play' | 'training' | 'review' | 'stats'>('lobby');
+  const [view, setView] = useState<'lobby' | 'arcade' | 'play' | 'training' | 'review' | 'stats'>('lobby');
   const [engines, setEngines] = useState<EngineInfo[]>([]);
   const [gameState, setGameState] = useState<TableState | null>(null);
   const [lastConfig, setLastConfig] = useState<GameConfig | null>(null);
+  const [lastArcadeReq, setLastArcadeReq] = useState<{
+    scenarioId: string;
+    difficulty: 'easy' | 'normal' | 'hard';
+    aiDelayMs: number;
+  } | null>(null);
   const [showHelpers, setShowHelpers] = useState(false);
   const [showCoachDrawer, setShowCoachDrawer] = useState(false);
   const [scoreQuizEnabled, setScoreQuizEnabled] = useState(true);
+  const [arcadeScoreQuiz, setArcadeScoreQuiz] = useState(false);
   const [peekedAdvice, setPeekedAdvice] = useState<CoachAdvice | null>(null);
   const [peeking, setPeeking] = useState(false);
   const [liveLlmPacket, setLiveLlmPacket] = useState<RdmpPacket | null>(null);
@@ -101,6 +109,7 @@ export default function App() {
     async ({ config, showHelpers: helpers, showCoachDrawer: drawer }: StartMatchOptions) => {
       setErrorMsg('');
       setLastConfig(config);
+      setLastArcadeReq(null);
       setShowHelpers(helpers);
       setShowCoachDrawer(drawer);
       setView('play');
@@ -118,11 +127,37 @@ export default function App() {
     [connectGameWs],
   );
 
+  const handleStartArcade = useCallback(
+    async (scenarioId: string, difficulty: 'easy' | 'normal' | 'hard', aiDelayMs: number) => {
+      setErrorMsg('');
+      setLastArcadeReq({ scenarioId, difficulty, aiDelayMs });
+      setShowHelpers(true);
+      setShowCoachDrawer(false);
+      setView('play');
+      setGameState(null);
+      try {
+        const res = await api.startArcadeGame({
+          scenario_id: scenarioId,
+          difficulty,
+          ai_delay_ms: aiDelayMs,
+        });
+        setGameState(res.state);
+        setPeekedAdvice(null);
+        connectGameWs(res.game_id);
+      } catch (e) {
+        setErrorMsg(`启动役满体验剧本失败：${e instanceof Error ? e.message : String(e)}`);
+        setView('arcade');
+      }
+    },
+    [connectGameWs],
+  );
+
   const handleResumeMatch = useCallback(async () => {
     setErrorMsg('');
     try {
       const res = await api.resumeLastGame();
       const useCoach = res.state.coach_mode !== 'off';
+      setLastArcadeReq(null);
       setShowHelpers(useCoach);
       setShowCoachDrawer(useCoach);
       setGameState(res.state);
@@ -135,6 +170,14 @@ export default function App() {
   }, [connectGameWs]);
 
   const handleRematch = async () => {
+    if (gameState?.arcade_info && lastArcadeReq) {
+      await handleStartArcade(
+        lastArcadeReq.scenarioId,
+        lastArcadeReq.difficulty,
+        lastArcadeReq.aiDelayMs,
+      );
+      return;
+    }
     if (!lastConfig) {
       setView('lobby');
       return;
@@ -147,9 +190,10 @@ export default function App() {
   };
 
   const handleBackToLobby = () => {
+    const wasArcade = Boolean(gameState?.arcade_info || lastArcadeReq);
     wsRef.current?.close();
     wsRef.current = null;
-    setView('lobby');
+    setView(wasArcade ? 'arcade' : 'lobby');
   };
 
   const sendWs = (payload: Record<string, unknown>) => {
@@ -254,6 +298,7 @@ export default function App() {
       });
       setShowHelpers(true);
       setShowCoachDrawer(true);
+      setLastArcadeReq(null);
       setGameState(res.state);
       setPeekedAdvice(null);
       setView('play');
@@ -289,15 +334,26 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                返回大厅
+                {gameState?.arcade_info ? '返回体验馆' : '返回大厅'}
               </button>
-              <span className="text-stone-400">
-                {gameState?.mode === '4p-red-half'
-                  ? '四麻半庄 · 赤'
-                  : gameState?.mode === '4p-red-single'
-                    ? '四麻一局 · 赤'
-                    : '四麻东风 · 赤'}
-              </span>
+              {gameState?.arcade_info ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[11px] font-bold">
+                  <Sparkles className="w-3 h-3 text-amber-300" />
+                  娱乐剧本 ·{' '}
+                  {gameState.arcade_info.mystery && gameState.status === 'playing'
+                    ? '神秘役满盲盒'
+                    : gameState.arcade_info.title}{' '}
+                  · {gameState.arcade_info.difficulty_label}
+                </span>
+              ) : (
+                <span className="text-stone-400">
+                  {gameState?.mode === '4p-red-half'
+                    ? '四麻半庄 · 赤'
+                    : gameState?.mode === '4p-red-single'
+                      ? '四麻一局 · 赤'
+                      : '四麻东风 · 赤'}
+                </span>
+              )}
               {gameState && gameState.human_seat < 0 && (
                 <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 text-[11px]">
                   4 AI 观战中
@@ -310,9 +366,13 @@ export default function App() {
                 <>
                   <button
                     type="button"
-                    onClick={() => setScoreQuizEnabled((v) => !v)}
+                    onClick={() =>
+                      gameState.arcade_info
+                        ? setArcadeScoreQuiz((v) => !v)
+                        : setScoreQuizEnabled((v) => !v)
+                    }
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${
-                      scoreQuizEnabled
+                      (gameState.arcade_info ? arcadeScoreQuiz : scoreQuizEnabled)
                         ? 'bg-amber-600/35 border-amber-400/60 text-amber-100'
                         : 'bg-white/5 border-white/10 text-stone-400 hover:text-stone-200'
                     }`}
@@ -364,22 +424,28 @@ export default function App() {
                 {llmConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
               </button>
 
-              <button
-                type="button"
-                disabled={!gameState}
-                onClick={handleSaveAndReview}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 hover:text-white cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5" />
-                复盘
-              </button>
+              {!gameState?.arcade_info && (
+                <button
+                  type="button"
+                  disabled={!gameState}
+                  onClick={handleSaveAndReview}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 hover:text-white cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  复盘
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleRematch}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 hover:text-white cursor-pointer"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border cursor-pointer ${
+                  gameState?.arcade_info
+                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200 font-semibold'
+                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-300 hover:text-white'
+                }`}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                重开
+                {gameState?.arcade_info ? '再来一把' : '重开'}
               </button>
             </div>
           </>
@@ -405,6 +471,18 @@ export default function App() {
                 >
                   <Home className="w-3.5 h-3.5" />
                   对局大厅
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('arcade')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'arcade'
+                      ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-stone-950 font-extrabold shadow'
+                      : 'text-amber-300/85 hover:text-amber-200'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  役满娱乐
                 </button>
                 <button
                   type="button"
@@ -490,8 +568,11 @@ export default function App() {
           onResumeMatch={handleResumeMatch}
           onOpenReview={openReview}
           onOpenModels={() => setShowModels(true)}
+          onOpenArcade={() => setView('arcade')}
         />
       )}
+
+      {view === 'arcade' && <YakuArcadePage onStartScenario={handleStartArcade} />}
 
       {view === 'play' && (
         <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -527,11 +608,13 @@ export default function App() {
                 tenhouToggles={gameState.tenhou_toggles}
                 revealAllHands={gameState.human_seat < 0}
                 showHelpers={showHelpers}
-                scoreQuizEnabled={scoreQuizEnabled}
+                scoreQuizEnabled={gameState.arcade_info ? arcadeScoreQuiz : scoreQuizEnabled}
+                arcadeInfo={gameState.arcade_info}
                 onAction={handleAction}
                 onNextRound={handleNextRound}
                 onToggle={handleToggle}
                 onNewGame={handleBackToLobby}
+                onRematch={handleRematch}
                 onOpenReview={openReview}
               />
             ) : (

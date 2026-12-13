@@ -224,6 +224,7 @@ export interface TableState {
   game_summary: GameSummary | null;
   coach_advice: CoachAdvice | null;
   tenhou_toggles: TenhouToggles;
+  arcade_info?: ArcadeInfo | null;
 }
 
 export interface CodenameStyleOption {
@@ -741,4 +742,77 @@ export interface ResumableGameInfo {
   player_names: string[];
   coach_mode: 'off' | 'peek' | 'live';
   is_live: boolean;
+}
+
+export interface ArcadeInfo {
+  scenario_id: string;
+  requested_id: string;
+  title: string;
+  subtitle: string;
+  tier: 'double_yakuman' | 'yakuman' | 'high_yaku';
+  tier_label: string;
+  han_badge: string;
+  points_hint: string;
+  difficulty: 'easy' | 'normal' | 'hard';
+  difficulty_label: string;
+  goal_hint: string;
+  tips: string;
+  target_yaku: string[];
+  perfect_yaku: string[];
+  is_yakuman: boolean;
+  allows_open: boolean;
+  mystery: boolean;
+  achieved_target: boolean;
+  achieved_perfect: boolean;
+  achieved_yaku?: string[];
+  achieved_points?: number;
+  achieved_tier?: string;
+  newly_unlocked?: boolean;
+}
+
+export interface ArcadeTierMeta {
+  id: 'double_yakuman' | 'yakuman' | 'high_yaku';
+  label: string;
+  subtitle: string;
+}
+
+export interface ArcadeDifficultyMeta {
+  id: 'easy' | 'normal' | 'hard';
+  label: string;
+  subtitle: string;
+  badge: string;
+}
+
+export interface ArcadeScenarioItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  tier: 'double_yakuman' | 'yakuman' | 'high_yaku';
+  han_badge: string;
+  points_hint: string;
+  goal_hint: string;
+  tips: string;
+  preview_tiles: string[];
+  target_yaku: string[];
+  perfect_yaku: string[];
+  is_yakuman: boolean;
+  allows_open: boolean;
+  unlocked: boolean;
+  perfect: boolean;
+  arcade_wins: number;
+  ranked_wins: number;
+  best_points: number;
+  best_yaku: string[];
+  last_unlocked_at: string;
+}
+
+export interface ArcadeCatalogResponse {
+  tiers: ArcadeTierMeta[];
+  difficulties: ArcadeDifficultyMeta[];
+  scenarios: ArcadeScenarioItem[];
+  unlocked_count: number;
+  total_count: number;
+  yakuman_unlocked_count: number;
+  yakuman_total_count: number;
+  total_arcade_games: number;
 }

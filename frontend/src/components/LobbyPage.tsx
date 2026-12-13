@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Brain, CheckCircle2, Cpu, Eye, History, Play, RotateCw, Shield, Swords, Trash2 } from 'lucide-react';
+import { Brain, CheckCircle2, Cpu, Eye, History, Play, RotateCw, Shield, Sparkles, Swords, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import {
   CODENAME_STYLE_OPTIONS,
@@ -22,6 +22,7 @@ interface LobbyPageProps {
   onResumeMatch: () => Promise<void> | void;
   onOpenReview: (replayId?: string) => void;
   onOpenModels: () => void;
+  onOpenArcade: () => void;
 }
 
 type PlayMode = 'pure' | 'coach' | 'spectate';
@@ -32,6 +33,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   onResumeMatch,
   onOpenReview,
   onOpenModels,
+  onOpenArcade,
 }) => {
   const available = engines.filter((e) => e.available);
   const availSet = new Set(available.map((e) => e.id));
@@ -182,7 +184,15 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-2 text-xs flex-wrap">
+            <button
+              type="button"
+              onClick={onOpenArcade}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-gradient-to-r from-amber-500/20 to-yellow-500/15 hover:from-amber-500/30 hover:to-yellow-500/25 border border-amber-400/55 text-amber-200 font-bold cursor-pointer shadow"
+            >
+              <Sparkles className="w-4 h-4 text-amber-300" />
+              役满体验馆
+            </button>
             <button
               type="button"
               onClick={onOpenModels}

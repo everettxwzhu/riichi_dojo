@@ -13,8 +13,14 @@ import riichi_engine
 from riichi_engine import ActionType, MeldType, RuleConfig
 
 from backend.engines.base import BaseSeatEngine, EngineDecision
-from backend.engines.registry import create_seat_engine, get_engine_display_name
+from backend.engines.registry import create_seat_engine, get_engine_display_name, list_engines
 from backend.llm_protocol import build_rdmp_packet
+from backend.yaku_arcade import (
+    build_arcade_scenario_env,
+    increment_arcade_played,
+    load_yaku_collection,
+    record_yaku_achievement,
+)
 from backend.models import (
     CoachAdvice,
     DiscardItem,
@@ -144,6 +150,10 @@ def _build_rule_config(preset: str, mode: str) -> RuleConfig:
 
 def _calc_tier_label(han: int, fu: int, yakuman: bool, kiriage: bool = False) -> str:
     if yakuman:
+        if han >= 52:
+            return "四倍役满"
+        if han >= 39:
+            return "三倍役满"
         return "双倍役满" if han >= 26 else "役满"
     if han >= 13:
         return "累计役满"
@@ -281,11 +291,13 @@ class GameSession:
         game_id_override: Optional[str] = None,
         persist_checkpoint: bool = True,
         persist_replay: bool = True,
+        arcade_info: Optional[dict[str, Any]] = None,
     ):
         self.game_id = game_id_override or uuid.uuid4().hex[:10]
         self.config = config
         self.persist_checkpoint = persist_checkpoint
         self.persist_replay = persist_replay
+        self.arcade_info: Optional[dict[str, Any]] = dict(arcade_info) if arcade_info else None
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if prebuilt_env is not None:
             self.env, self.obs_dict = prebuilt_env
@@ -709,6 +721,7 @@ class GameSession:
             game_summary=self.game_summary,
             coach_advice=advice_to_send,
             tenhou_toggles=dict(self.tenhou_toggles),
+            arcade_info=dict(self.arcade_info) if self.arcade_info else None,
         )
 
     def get_state(self) -> TableState:
@@ -1141,6 +1154,32 @@ class GameSession:
             wall_hash=wall_hash,
         )
 
+        # Record Yaku / Yakuman encyclopedia achievements for human wins (both Arcade & Ranked!)
+        if kind == "hora" and self.config.human_seat >= 0:
+            human_win = next((w for w in winners if w.seat == self.config.human_seat), None)
+            if human_win is not None:
+                yaku_names = [str(y.get("name", "")) for y in human_win.yaku if not y.get("is_dora")]
+                sc_id = str(self.arcade_info["scenario_id"]) if self.arcade_info else None
+                was_unlocked = False
+                if sc_id:
+                    was_unlocked = sc_id in load_yaku_collection().get("unlocked", {})
+                matched_ids = record_yaku_achievement(
+                    yaku_names,
+                    human_win.points,
+                    scenario_id=sc_id,
+                    is_arcade=bool(self.arcade_info),
+                )
+                if self.arcade_info is not None:
+                    yaku_set = set(yaku_names)
+                    hit_target = bool(yaku_set.intersection(self.arcade_info.get("target_yaku", [])))
+                    hit_perfect = bool(yaku_set.intersection(self.arcade_info.get("perfect_yaku", [])))
+                    self.arcade_info["achieved_target"] = hit_target
+                    self.arcade_info["achieved_perfect"] = hit_perfect
+                    self.arcade_info["achieved_yaku"] = yaku_names
+                    self.arcade_info["achieved_points"] = human_win.points
+                    self.arcade_info["achieved_tier"] = human_win.tier_label
+                    self.arcade_info["newly_unlocked"] = bool(sc_id and (sc_id in matched_ids) and not was_unlocked)
+
         self.status = "round_end"
         self.frozen_state = self._build_table_state_from_snapshot(
             hands_tids=all_hands_tids,
@@ -1234,6 +1273,7 @@ class GameSession:
             game_summary=None,
             coach_advice=None,
             tenhou_toggles=dict(self.tenhou_toggles),
+            arcade_info=dict(self.arcade_info) if self.arcade_info else None,
         )
 
     def _save_replay(self) -> str:
@@ -1768,7 +1808,7 @@ class GameManager:
 
     def get_resumable_info(self) -> Optional[dict[str, Any]]:
         for sess in reversed(list(self.sessions.values())):
-            if sess.config.human_seat >= 0 and sess.status != "game_end" and not sess.env.done():
+            if sess.persist_checkpoint and sess.config.human_seat >= 0 and sess.status != "game_end" and not sess.env.done():
                 rw, knum, honba, _, _ = sess._current_round_meta()
                 scores = list(sess.env.scores())
                 hs = sess.config.human_seat
@@ -1813,7 +1853,7 @@ class GameManager:
 
     async def resume_last_game(self) -> GameSession:
         for sess in reversed(list(self.sessions.values())):
-            if sess.config.human_seat >= 0 and sess.status != "game_end" and not sess.env.done():
+            if sess.persist_checkpoint and sess.config.human_seat >= 0 and sess.status != "game_end" and not sess.env.done():
                 return sess
 
         if not CHECKPOINT_PATH.exists():
@@ -1828,7 +1868,7 @@ class GameManager:
         for gid in [
             k
             for k, s in self.sessions.items()
-            if s.config.human_seat >= 0 and s.status != "game_end"
+            if s.persist_checkpoint and s.config.human_seat >= 0 and s.status != "game_end"
         ]:
             self.sessions.pop(gid, None)
 
@@ -1867,6 +1907,51 @@ class GameManager:
             ai_delay_ms=ai_delay_ms,
         )
         session = GameSession(cfg, prebuilt_env=prebuilt, persist_checkpoint=False, persist_replay=False)
+        self.sessions[session.game_id] = session
+        return session
+
+    async def create_arcade_game(
+        self,
+        scenario_id: str,
+        difficulty: str = "easy",
+        ai_delay_ms: int = 520,
+    ) -> GameSession:
+        if len(self.sessions) > 6:
+            oldest_id = next(iter(self.sessions))
+            old = self.sessions.pop(oldest_id)
+            await old.close()
+
+        diff = difficulty if difficulty in ("easy", "normal", "hard") else "easy"
+        env, obs_dict, arcade_info = build_arcade_scenario_env(scenario_id, difficulty=diff)  # type: ignore[arg-type]
+
+        if diff == "easy":
+            opp = ["tsumogiri", "tsumogiri", "tsumogiri"]
+        elif diff == "normal":
+            opp = ["balanced", "balanced", "balanced"]
+        else:
+            avail = [e for e in list_engines() if e.available]
+            mortal = next((e.id for e in avail if e.id.startswith("mortal")), "balanced")
+            ako = next((e.id for e in avail if e.id == "akochan"), mortal)
+            opp = [mortal, ako, mortal]
+
+        cfg = GameConfig(
+            mode="4p-red-single",
+            rule_preset="majsoul",
+            random_first_dealer=False,
+            human_seat=0,
+            seat_engines=["human", opp[0], opp[1], opp[2]],
+            coach_engine="balanced",
+            coach_mode="off",
+            ai_delay_ms=max(120, min(1200, int(ai_delay_ms))),
+        )
+        session = GameSession(
+            cfg,
+            prebuilt_env=(env, obs_dict),
+            persist_checkpoint=False,
+            persist_replay=False,
+            arcade_info=arcade_info,
+        )
+        increment_arcade_played()
         self.sessions[session.game_id] = session
         return session
 
