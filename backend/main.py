@@ -1198,6 +1198,22 @@ async def sim_league_finals_round(league_id: str, round_number: int) -> dict[str
         raise HTTPException(status_code=500, detail=f"演算决定战失败: {e}")
 
 
+class LeagueResetRoundRequest(BaseModel):
+    round_number: int
+
+
+@app.post("/api/league/{league_id}/reset-to-round")
+async def reset_league_to_round(league_id: str, req: LeagueResetRoundRequest) -> dict[str, Any]:
+    try:
+        await game_manager.close_league_sessions(league_id, min_round=req.round_number)
+        league = await league_store.reset_to_round(league_id, req.round_number)
+        return {"league": league}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"重置联赛轮次失败: {e}")
+
+
 @app.post("/api/league/{league_id}/finish")
 async def finish_league_early(league_id: str) -> dict[str, Any]:
     if not league_store.active or league_store.active["league_id"] != league_id:

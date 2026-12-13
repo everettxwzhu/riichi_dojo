@@ -739,6 +739,61 @@ class LeagueStore:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(LEAGUES_PATH)
 
+    @staticmethod
+    def _build_initial_standings(roster: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        standings: list[dict[str, Any]] = []
+        for idx, p in enumerate(roster, start=1):
+            standings.append({
+                "player_id": p["player_id"],
+                "name": p["name"],
+                "is_human": p["is_human"],
+                "engine_id": p["engine_id"],
+                "engine_label": p["engine_label"],
+                "style_tag": p["style_tag"],
+                "rank": idx,
+                "prev_rank": idx,
+                "rank_delta": 0,
+                "games": 0,
+                "total_pt": 0.0,
+                "last_pt": 0.0,
+                "ranks_count": [0, 0, 0, 0],
+                "avg_rank": 0.0,
+                "top_rate": 0.0,
+                "ren_tai_rate": 0.0,
+                "last_avoid_rate": 0.0,
+                "max_score": 0,
+                "min_score": 0,
+                "score_sum": 0,
+                "avg_score": 0,
+                "best_round_pt": 0.0,
+                "recent_ranks": [],
+                "kyokus": 0,
+                "wins": 0,
+                "tsumo_wins": 0,
+                "dama_wins": 0,
+                "deal_ins": 0,
+                "riichis": 0,
+                "riichi_wins": 0,
+                "furo_kyokus": 0,
+                "win_points_sum": 0,
+                "deal_in_points_sum": 0,
+                "mangan_plus": 0,
+                "yakuman_count": 0,
+                "win_rate": 0.0,
+                "deal_in_rate": 0.0,
+                "win_minus_dealin": 0.0,
+                "tsumo_rate": 0.0,
+                "dama_rate": 0.0,
+                "riichi_rate": 0.0,
+                "riichi_win_rate": 0.0,
+                "furo_rate": 0.0,
+                "avg_win_score": 0,
+                "avg_deal_in_score": 0,
+                "pt_history": [0.0],
+                "in_finals": False,
+            })
+        return standings
+
     def create_league(self, cfg: LeagueCreateConfig) -> dict[str, Any]:
         # Archive any prior active league that has completed rounds
         if self.active and self.active.get("completed_rounds", 0) > 0:
@@ -812,57 +867,7 @@ class LeagueStore:
                 "standings_after": None,
             })
 
-        standings: list[dict[str, Any]] = []
-        for idx, p in enumerate(roster, start=1):
-            standings.append({
-                "player_id": p["player_id"],
-                "name": p["name"],
-                "is_human": p["is_human"],
-                "engine_id": p["engine_id"],
-                "engine_label": p["engine_label"],
-                "style_tag": p["style_tag"],
-                "rank": idx,
-                "prev_rank": idx,
-                "rank_delta": 0,
-                "games": 0,
-                "total_pt": 0.0,
-                "last_pt": 0.0,
-                "ranks_count": [0, 0, 0, 0],
-                "avg_rank": 0.0,
-                "top_rate": 0.0,
-                "ren_tai_rate": 0.0,
-                "last_avoid_rate": 0.0,
-                "max_score": 0,
-                "min_score": 0,
-                "score_sum": 0,
-                "avg_score": 0,
-                "best_round_pt": 0.0,
-                "recent_ranks": [],
-                "kyokus": 0,
-                "wins": 0,
-                "tsumo_wins": 0,
-                "dama_wins": 0,
-                "deal_ins": 0,
-                "riichis": 0,
-                "riichi_wins": 0,
-                "furo_kyokus": 0,
-                "win_points_sum": 0,
-                "deal_in_points_sum": 0,
-                "mangan_plus": 0,
-                "yakuman_count": 0,
-                "win_rate": 0.0,
-                "deal_in_rate": 0.0,
-                "win_minus_dealin": 0.0,
-                "tsumo_rate": 0.0,
-                "dama_rate": 0.0,
-                "riichi_rate": 0.0,
-                "riichi_win_rate": 0.0,
-                "furo_rate": 0.0,
-                "avg_win_score": 0,
-                "avg_deal_in_score": 0,
-                "pt_history": [0.0],
-                "in_finals": False,
-            })
+        standings = self._build_initial_standings(roster)
 
         rule_spec = LEAGUE_RULESETS[cfg.rule_preset]
         league = {
@@ -915,6 +920,8 @@ class LeagueStore:
         if existing is not None and not existing.done():
             return
 
+        my_epoch = int(rnd.get("reset_epoch") or 0)
+
         async def _worker() -> None:
             roster_by_id = {p["player_id"]: p for p in league["roster"]}
             rule_preset = league["config"]["rule_preset"]
@@ -925,12 +932,16 @@ class LeagueStore:
                 async with self._npc_sem:
                     if not self.active or self.active["league_id"] != league_id:
                         return
+                    if int(rnd.get("reset_epoch") or 0) != my_epoch:
+                        return
                     nt["status"] = "running"
                     nt["progress"] = "模型初始化中…"
                     nt["progress_pct"] = 2
                     self._save()
 
                     def _on_prog(lbl: str, pct: int = 0, _nt=nt) -> None:
+                        if int(rnd.get("reset_epoch") or 0) != my_epoch:
+                            return
                         _nt["progress"] = lbl
                         _nt["progress_pct"] = max(int(_nt.get("progress_pct", 0)), int(pct))
 
@@ -943,15 +954,27 @@ class LeagueStore:
                             seed=f"{league_id}-r{round_number}-t{nt['table_index']}-{uuid.uuid4().hex[:4]}",
                             on_progress=_on_prog,
                         )
+                        if (
+                            not self.active
+                            or self.active["league_id"] != league_id
+                            or int(rnd.get("reset_epoch") or 0) != my_epoch
+                        ):
+                            return
                         nt["result"] = res
                         nt["status"] = "done"
                         nt["progress"] = "已完赛"
                         nt["progress_pct"] = 100
+                    except asyncio.CancelledError:
+                        return
                     except Exception as exc:
+                        if int(rnd.get("reset_epoch") or 0) != my_epoch:
+                            return
                         nt["status"] = "error"
                         nt["progress"] = f"异常: {exc}"
                     self._save()
 
+            if int(rnd.get("reset_epoch") or 0) != my_epoch:
+                return
             # If human's table ALSO already finished while NPC tables were running -> commit standings now!
             self._try_commit_round(league_id, round_number)
 
@@ -1049,22 +1072,8 @@ class LeagueStore:
         self._try_commit_round(league_id, round_number)
         return res
 
-    def _try_commit_round(self, league_id: str, round_number: int) -> bool:
-        """Commit round results into official standings once ALL tables in that round have finished."""
-        league = self.get_league(league_id)
-        if not league:
-            return False
-        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
-        if not rnd or rnd["status"] == "done":
-            return False
-
-        # Check all tables finished (note: in Finals without human, human_table may be an AI table)
-        if rnd["human_table"]["status"] != "done":
-            return False
-        if any(nt["status"] != "done" for nt in rnd.get("npc_tables") or []):
-            return False
-
-        # Snapshot previous ranks
+    def _apply_round_results_to_standings(self, league: dict[str, Any], rnd: dict[str, Any]) -> None:
+        """Apply one completed round's table results into `league['standings']` and update rankings."""
         st_by_id = {row["player_id"]: row for row in league["standings"]}
         for row in league["standings"]:
             row["prev_rank"] = row["rank"]
@@ -1164,7 +1173,6 @@ class LeagueStore:
             row["rank"] = new_rk
             row["rank_delta"] = int(row["prev_rank"]) - new_rk  # Positive = climbed up!
 
-        rnd["status"] = "done"
         rnd["standings_after"] = [
             {
                 "player_id": r["player_id"],
@@ -1176,6 +1184,45 @@ class LeagueStore:
             }
             for r in league["standings"]
         ]
+
+    @staticmethod
+    def _apply_finals_entry_pts(league: dict[str, Any]) -> list[str]:
+        """Mark Top-4 finalists and apply regular -> finals pt carry-over (halve or reset to 0)."""
+        cfg = league["config"]
+        top4 = league["standings"][:4]
+        halve = bool(cfg.get("finals_halve_pts", True))
+        for row in league["standings"]:
+            row["in_finals"] = False
+        top4_ids: list[str] = []
+        for row in top4:
+            row["in_finals"] = True
+            if halve:
+                row["total_pt"] = round(float(row["total_pt"]) / 2.0, 1)
+            else:
+                row["total_pt"] = 0.0
+            row["pt_history"].append(row["total_pt"])
+            top4_ids.append(row["player_id"])
+        for row in league["standings"][4:]:
+            row["pt_history"].append(row["total_pt"])
+        return top4_ids
+
+    def _try_commit_round(self, league_id: str, round_number: int) -> bool:
+        """Commit round results into official standings once ALL tables in that round have finished."""
+        league = self.get_league(league_id)
+        if not league:
+            return False
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd or rnd["status"] == "done":
+            return False
+
+        # Check all tables finished (note: in Finals without human, human_table may be an AI table)
+        if rnd["human_table"]["status"] != "done":
+            return False
+        if any(nt["status"] != "done" for nt in rnd.get("npc_tables") or []):
+            return False
+
+        self._apply_round_results_to_standings(league, rnd)
+        rnd["status"] = "done"
         league["completed_rounds"] = sum(1 for r in league["rounds"] if r["status"] == "done")
 
         # Transition check: Next round, Regular -> Finals, or Season Complete!
@@ -1196,21 +1243,7 @@ class LeagueStore:
 
     def _enter_finals_phase(self, league: dict[str, Any]) -> None:
         cfg = league["config"]
-        top4 = league["standings"][:4]
-        halve = bool(cfg.get("finals_halve_pts", True))
-        for row in league["standings"]:
-            row["in_finals"] = False
-        top4_ids = []
-        for row in top4:
-            row["in_finals"] = True
-            if halve:
-                row["total_pt"] = round(float(row["total_pt"]) / 2.0, 1)
-            else:
-                row["total_pt"] = 0.0
-            row["pt_history"].append(row["total_pt"])
-            top4_ids.append(row["player_id"])
-        for row in league["standings"][4:]:
-            row["pt_history"].append(row["total_pt"])
+        top4_ids = self._apply_finals_entry_pts(league)
 
         # Put human at seat 0 if human made Top 4!
         if "human" in top4_ids:
@@ -1241,6 +1274,93 @@ class LeagueStore:
         league["status"] = "finals"
         league["phase_label"] = "决定战（Final 4）"
         league["current_round"] = base_r + 1
+
+    async def reset_to_round(self, league_id: str, target_round: int) -> dict[str, Any]:
+        """Reset active league back to right BEFORE `target_round` starts.
+        Clears results of round `target_round` and all subsequent rounds, cancels running NPC tasks,
+        and deterministically recomputes all standings & stats from completed rounds `1 .. target_round - 1`.
+        """
+        if not self.active or self.active["league_id"] != league_id:
+            raise ValueError("未找到进行中的联赛")
+        league = self.active
+        rounds = league.get("rounds") or []
+        if target_round < 1 or target_round > len(rounds):
+            raise ValueError(f"轮次超出范围（可选 1 ~ {len(rounds)}）")
+
+        for r in rounds:
+            if int(r["round_number"]) < target_round and r.get("status") != "done":
+                raise ValueError(f"第 {r['round_number']} 轮尚未完成，无法跳转到第 {target_round} 轮前")
+
+        # 1. Bump reset_epoch and cancel all background NPC tasks for rounds >= target_round
+        for r in rounds:
+            if int(r["round_number"]) >= target_round:
+                r["reset_epoch"] = int(r.get("reset_epoch") or 0) + 1
+
+        tasks_to_await: list[asyncio.Task[Any]] = []
+        for (lid, rnum), task in list(self._bg_tasks.items()):
+            if lid == league_id and rnum >= target_round:
+                self._bg_tasks.pop((lid, rnum), None)
+                if not task.done():
+                    task.cancel()
+                    tasks_to_await.append(task)
+        if tasks_to_await:
+            await asyncio.gather(*tasks_to_await, return_exceptions=True)
+
+        # 2. If resetting back into Regular season, discard generated Finals rounds (Top-4 may change!)
+        total_reg = int(league["total_regular_rounds"])
+        if target_round <= total_reg:
+            league["rounds"] = [r for r in rounds if int(r["round_number"]) <= total_reg]
+            rounds = league["rounds"]
+
+        # 3. Reset all rounds >= target_round back to clean "pending" pre-start state (preserving schedule!)
+        for r in rounds:
+            if int(r["round_number"]) >= target_round:
+                r["status"] = "pending"
+                r["standings_after"] = None
+                ht = r["human_table"]
+                ht["status"] = "pending"
+                ht["result"] = None
+                ht["replay_id"] = ""
+                ht["start_pts"] = None
+                ht["live_scores"] = None
+                ht["live_rsticks"] = 0
+                ht["live_first_dealer"] = 0
+                ht["kyoku_completed"] = 0
+                ht.pop("progress", None)
+                ht.pop("progress_pct", None)
+                for nt in r.get("npc_tables") or []:
+                    nt["status"] = "pending"
+                    nt["progress"] = ""
+                    nt["progress_pct"] = 0
+                    nt["result"] = None
+
+        # 4. Deterministically recompute standings from scratch across rounds 1 .. target_round - 1
+        league["standings"] = self._build_initial_standings(league["roster"])
+        for r in sorted(rounds, key=lambda x: int(x["round_number"])):
+            rn = int(r["round_number"])
+            if rn >= target_round:
+                break
+            self._apply_round_results_to_standings(league, r)
+            if r["phase"] == "regular" and rn == total_reg and target_round > total_reg:
+                self._apply_finals_entry_pts(league)
+
+        # 5. Restore league phase / pointers cleanly
+        league["completed_rounds"] = target_round - 1
+        league["current_round"] = target_round
+        league["current_game_id"] = None
+        league["champion"] = None
+        league["finished_at"] = ""
+        if target_round <= total_reg:
+            league["status"] = "regular"
+            league["phase_label"] = "常规赛"
+        else:
+            league["status"] = "finals"
+            league["phase_label"] = "决定战（Final 4）"
+
+        # If this league had already finished and archived a copy in history, remove stale finished copy
+        self.history = [h for h in self.history if h.get("league_id") != league_id]
+        self._save()
+        return league
 
     def _finalize_league(self, league: dict[str, Any]) -> None:
         league["status"] = "finished"

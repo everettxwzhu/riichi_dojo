@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Shield,
   Sparkles,
   Target,
@@ -156,6 +157,10 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
   const [standingsTab, setStandingsTab] = useState<'overview' | 'pro_stats'>('overview');
   const [sortBy, setSortBy] = useState<string>('rank');
   const [sortAsc, setSortAsc] = useState<boolean>(true);
+  const [showResetBar, setShowResetBar] = useState(false);
+  const [resetTargetRound, setResetTargetRound] = useState<number>(1);
+  const [resetSuccessMsg, setResetSuccessMsg] = useState('');
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   // League Creation Form State
   const [title, setTitle] = useState('雀道职业个人联赛 · 第1期');
@@ -318,7 +323,57 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
     try {
       await api.finishLeagueEarly(active.league_id);
       setShowCreator(true);
+      setShowResetBar(false);
       await loadState();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Eligible rounds for "重置到第 n 轮开打前": all rounds 1..k where every prior round < k is done
+  const resettableRounds = useMemo(() => {
+    if (!active) return [];
+    const list: { roundNumber: number; phase: 'regular' | 'finals'; label: string }[] = [];
+    for (const r of active.rounds) {
+      const priorAllDone = active.rounds
+        .filter((prev) => prev.round_number < r.round_number)
+        .every((prev) => prev.status === 'done');
+      if (!priorAllDone) break;
+      const phaseTag =
+        r.phase === 'finals'
+          ? `决定战 第 ${r.round_number - active.total_regular_rounds} 战`
+          : `常规赛 第 ${r.round_number} 轮`;
+      list.push({
+        roundNumber: r.round_number,
+        phase: r.phase,
+        label: `第 ${r.round_number} 轮开打前（${phaseTag}）`,
+      });
+    }
+    return list;
+  }, [active]);
+
+  const openResetBarFor = (targetRound?: number) => {
+    if (!active || resettableRounds.length === 0) return;
+    const maxAvail = resettableRounds[resettableRounds.length - 1].roundNumber;
+    const desired = targetRound ?? Math.min(active.current_round, maxAvail);
+    setResetTargetRound(Math.max(1, Math.min(desired, maxAvail)));
+    setResetSuccessMsg('');
+    setShowResetBar(true);
+  };
+
+  const handleConfirmResetToRound = async () => {
+    if (!active) return;
+    setBusy(true);
+    setError('');
+    setResetSuccessMsg('');
+    try {
+      await api.resetLeagueToRound(active.league_id, resetTargetRound);
+      setShowResetBar(false);
+      setExpandedRound(null);
+      setResetSuccessMsg(`已重置到第 ${resetTargetRound} 轮开打前，积分榜与统计数据已按前 ${resetTargetRound - 1} 轮精确重算。`);
+      await loadState();
+    } catch (e) {
+      setError(`重置轮次失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -481,7 +536,7 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
   }, [active]);
 
   return (
-    <div className="flex-1 overflow-y-auto tenhou-felt">
+    <div ref={scrollContainerRef} className="flex-1 overflow-y-auto tenhou-felt">
       <div className="max-w-[1180px] mx-auto px-6 py-7 space-y-6">
         {/* === TOP HEADER === */}
         <div className="rounded-2xl border border-amber-400/45 bg-gradient-to-br from-[#13140b]/95 via-[#0d1d17]/95 to-[#081713]/95 px-6 py-5 shadow-2xl flex flex-wrap items-center justify-between gap-4">
@@ -582,6 +637,20 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                   )}
                   <button
                     type="button"
+                    disabled={busy || resettableRounds.length === 0}
+                    onClick={() => (showResetBar ? setShowResetBar(false) : openResetBarFor())}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors disabled:opacity-50 ${
+                      showResetBar
+                        ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                        : 'bg-white/5 hover:bg-amber-500/15 border-white/10 hover:border-amber-400/50 text-stone-200 hover:text-amber-100'
+                    }`}
+                    title="将联赛回退并重置到指定第 n 轮开打前"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    重置轮次
+                  </button>
+                  <button
+                    type="button"
                     disabled={busy}
                     onClick={handleArchiveActive}
                     className="px-3 py-2 rounded-lg text-xs font-semibold bg-white/5 hover:bg-red-950/60 border border-white/10 hover:border-red-400/40 text-stone-300 hover:text-red-200 cursor-pointer"
@@ -590,6 +659,68 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                   </button>
                 </div>
               </div>
+
+              {resetSuccessMsg && (
+                <div className="rounded-xl bg-emerald-950/65 border border-emerald-400/45 px-3.5 py-2 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                  <span>{resetSuccessMsg}</span>
+                  <button
+                    type="button"
+                    onClick={() => setResetSuccessMsg('')}
+                    className="text-emerald-300/80 hover:text-emerald-100 text-[11px] cursor-pointer"
+                  >
+                    知道了
+                  </button>
+                </div>
+              )}
+
+              {/* Reset-to-Round N Inline Confirmation Panel */}
+              {showResetBar && resettableRounds.length > 0 && (
+                <div className="rounded-xl bg-amber-950/35 border border-amber-400/50 p-3.5 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 font-black text-amber-200">
+                      <RotateCcw className="w-4 h-4 text-amber-300" />
+                      重置联赛到指定轮次开打前
+                    </div>
+                    <span className="text-[11px] text-amber-200/80">
+                      将保留前 {Math.max(0, resetTargetRound - 1)} 轮战绩，清空第 {resetTargetRound} 轮及之后所有对局并重算总榜
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label className="text-stone-300 text-[11px] shrink-0">目标位置：</label>
+                    <select
+                      value={resetTargetRound}
+                      onChange={(e) => setResetTargetRound(Number(e.target.value))}
+                      className="bg-[#0d1d17] border border-amber-400/45 rounded-lg px-3 py-1.5 text-xs font-semibold text-stone-100 focus:outline-none focus:border-amber-300"
+                    >
+                      {resettableRounds.map((opt) => (
+                        <option key={opt.roundNumber} value={opt.roundNumber}>
+                          {opt.label}
+                          {opt.roundNumber === 1
+                            ? ' · 清空全部轮次'
+                            : ` · 保留第 1~${opt.roundNumber - 1} 轮`}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleConfirmResetToRound}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-black text-xs bg-amber-500 hover:bg-amber-400 text-stone-950 shadow cursor-pointer disabled:opacity-50"
+                    >
+                      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                      确认重置到第 {resetTargetRound} 轮开打前
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setShowResetBar(false)}
+                      className="px-3 py-1.5 rounded-lg text-xs text-stone-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Current Round Draw Card */}
               {active.status !== 'finished' && currentRoundObj && (
@@ -1514,6 +1645,19 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                               )}
                             </div>
                             <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openResetBarFor(r.round_number);
+                                  scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] cursor-pointer"
+                                title={`将联赛回退到第 ${r.round_number} 轮开打前`}
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                重置到此轮前
+                              </button>
                               {r.human_table.replay_id && (
                                 <button
                                   type="button"

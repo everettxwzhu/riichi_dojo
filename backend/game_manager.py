@@ -2511,6 +2511,18 @@ class GameManager:
     def get(self, game_id: str) -> Optional[GameSession]:
         return self.sessions.get(game_id)
 
+    async def close_league_sessions(self, league_id: str, min_round: int = 1) -> None:
+        """Close & remove any active in-memory table sessions for a league at or after `min_round`."""
+        to_close = [
+            gid
+            for gid, s in list(self.sessions.items())
+            if s.league_id == league_id and (s.league_round or 0) >= min_round
+        ]
+        for gid in to_close:
+            sess = self.sessions.pop(gid, None)
+            if sess is not None:
+                await sess.close()
+
     async def close_all(self) -> None:
         for s in list(self.sessions.values()):
             await s.close()

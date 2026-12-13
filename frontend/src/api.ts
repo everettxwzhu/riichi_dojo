@@ -419,6 +419,14 @@ export const api = {
       `/api/league/${encodeURIComponent(leagueId)}/sim-finals-round/${roundNumber}`,
       { method: 'POST' },
     ),
+  resetLeagueToRound: (leagueId: string, roundNumber: number) =>
+    jsonFetch<{ league: LeagueRecord }>(
+      `/api/league/${encodeURIComponent(leagueId)}/reset-to-round`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ round_number: roundNumber }),
+      },
+    ),
   finishLeagueEarly: (leagueId: string) =>
     jsonFetch<{ league: LeagueRecord | null }>(
       `/api/league/${encodeURIComponent(leagueId)}/finish`,
