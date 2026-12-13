@@ -936,7 +936,7 @@ impl GameEngine {
         self.kyoku_riichi_spent[seat] += 1000;
         self.riichi_sticks += 1;
         self.players[seat].riichi = true;
-        self.players[seat].ippatsu = true;
+        self.players[seat].ippatsu = self.rule.ippatsu;
         // Double riichi if declared on player's very first uninterrupted turn
         let is_double = !self.any_call_occurred && self.players[seat].discards.len() == 1;
         self.players[seat].double_riichi = is_double;
@@ -1054,7 +1054,7 @@ impl GameEngine {
 
     fn resolve_tsumo(&mut self, actor: usize, win_tile: Tile136) {
         let dora_inds = self.wall.dora_indicators();
-        let ura_inds = if self.players[actor].riichi {
+        let ura_inds = if self.rule.uradora && self.players[actor].riichi {
             self.wall.ura_dora_indicators()
         } else {
             Vec::new()
@@ -1138,7 +1138,7 @@ impl GameEngine {
         let mut oya_won = false;
 
         for (idx, &actor) in ron_seats.iter().enumerate() {
-            let ura_inds = if self.players[actor].riichi {
+            let ura_inds = if self.rule.uradora && self.players[actor].riichi {
                 self.wall.ura_dora_indicators()
             } else {
                 Vec::new()

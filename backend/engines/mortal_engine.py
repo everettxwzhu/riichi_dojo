@@ -68,7 +68,119 @@ MORTAL_CATALOG: list[dict[str, Any]] = [
 
 _SHARED_LOCK = threading.Lock()
 _SHARED_ENGINES: dict[str, tuple[Any, dict[str, Any]]] = {}
+_SHARED_PERSONA_ENGINES: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
 _DOWNLOAD_STATE: dict[str, dict[str, Any]] = {}
+
+# Lightweight Q-value / logit & temperature persona offsets on top of shared Mortal weights.
+# Action space: 0..36 discards, 37 reach, 38..40 chi, 41 pon, 42 kan, 43 hora, 44 ryukyoku, 45 pass.
+MORTAL_PERSONAS: dict[str, dict[str, Any]] = {
+    "balanced": {
+        "key": "balanced",
+        "name": "王道均衡派",
+        "tag": "均衡王道",
+        "description": "标准 Mortal 最优估值，攻守兼备、纪律严明。",
+        "reach_bias": 0.0,
+        "chi_bias": 0.0,
+        "pon_bias": 0.0,
+        "kan_bias": 0.0,
+        "pass_bias": 0.0,
+        "ryukyoku_bias": 0.0,
+        "discard_risk_prune": False,
+        "boltzmann_epsilon": 0.0,
+        "boltzmann_temp": 0.15,
+        "top_p": 0.90,
+    },
+    "speed_call": {
+        "key": "speed_call",
+        "name": "鸣牌速攻派",
+        "tag": "速攻鸣牌",
+        "description": "提高吃/碰副露动作 Q 值偏移，快节奏抢和压制全场。",
+        "reach_bias": 0.06,
+        "chi_bias": 0.34,
+        "pon_bias": 0.34,
+        "kan_bias": 0.10,
+        "pass_bias": -0.14,
+        "ryukyoku_bias": -0.10,
+        "discard_risk_prune": False,
+        "boltzmann_epsilon": 0.12,
+        "boltzmann_temp": 0.12,
+        "top_p": 0.85,
+    },
+    "menzen_cannon": {
+        "key": "menzen_cannon",
+        "name": "门清重炮派",
+        "tag": "门清重炮",
+        "description": "抑制边际副露、鼓励立直并裁剪低概率风险切牌，专打高质量门前大牌。",
+        "reach_bias": 0.20,
+        "chi_bias": -0.42,
+        "pon_bias": -0.42,
+        "kan_bias": 0.0,
+        "pass_bias": 0.12,
+        "ryukyoku_bias": 0.05,
+        "discard_risk_prune": True,
+        "boltzmann_epsilon": 0.0,
+        "boltzmann_temp": 0.12,
+        "top_p": 0.70,
+    },
+    "chaos_aggro": {
+        "key": "chaos_aggro",
+        "name": "乱战激进派",
+        "tag": "乱战强攻",
+        "description": "加大采样温度并抬高立直/鸣牌倾向，强硬对攻制造乱战波动。",
+        "reach_bias": 0.24,
+        "chi_bias": 0.18,
+        "pon_bias": 0.20,
+        "kan_bias": 0.22,
+        "pass_bias": -0.12,
+        "ryukyoku_bias": -0.15,
+        "discard_risk_prune": False,
+        "boltzmann_epsilon": 0.42,
+        "boltzmann_temp": 0.24,
+        "top_p": 0.90,
+    },
+    "iron_defense": {
+        "key": "iron_defense",
+        "name": "铁壁避四派",
+        "tag": "铁壁防守",
+        "description": "压低边际进攻并严苛过滤风险舍牌，极低放铳率的龟缩防线。",
+        "reach_bias": -0.16,
+        "chi_bias": -0.24,
+        "pon_bias": -0.24,
+        "kan_bias": -0.15,
+        "pass_bias": 0.22,
+        "ryukyoku_bias": 0.20,
+        "discard_risk_prune": True,
+        "boltzmann_epsilon": 0.0,
+        "boltzmann_temp": 0.10,
+        "top_p": 0.65,
+    },
+    "dama_sniper": {
+        "key": "dama_sniper",
+        "name": "默听暗杀派",
+        "tag": "默听猎手",
+        "description": "降低立直与副露冲动，擅长门前潜伏默听狙击直击。",
+        "reach_bias": -0.34,
+        "chi_bias": -0.22,
+        "pon_bias": -0.22,
+        "kan_bias": -0.08,
+        "pass_bias": 0.10,
+        "ryukyoku_bias": 0.0,
+        "discard_risk_prune": True,
+        "boltzmann_epsilon": 0.14,
+        "boltzmann_temp": 0.14,
+        "top_p": 0.78,
+    },
+}
+
+
+def split_mortal_engine_id(engine_id: str) -> tuple[str, Optional[str]]:
+    """Split `mortal_v4_582k@speed_call` -> (`mortal_v4_582k`, `speed_call`)."""
+    if "@" in engine_id:
+        base, persona = engine_id.split("@", 1)
+        if persona in MORTAL_PERSONAS:
+            return base, persona
+        return base, None
+    return engine_id, None
 
 
 def _ensure_mortal_syspath() -> None:
@@ -131,8 +243,9 @@ def discover_mortal_models() -> list[dict[str, Any]]:
 
 
 def resolve_mortal_model_path(engine_id: str) -> tuple[Path, str]:
+    base_id, _ = split_mortal_engine_id(engine_id)
     for item in discover_mortal_models():
-        if item["engine_id"] == engine_id:
+        if item["engine_id"] == base_id:
             return Path(item["path"]), item["name"]
     # Fallback to default mortal.pth
     return MODELS_DIR / "mortal.pth", "Mortal-S42（均衡强训）"
@@ -254,6 +367,104 @@ def get_shared_mortal_engine(engine_id: str = "mortal") -> tuple[Any, dict[str, 
         return engine, meta
 
 
+def get_persona_mortal_engine(engine_id: str = "mortal") -> tuple[Any, dict[str, Any]]:
+    """Return a shared MortalEngine (with optional lightweight Q-value/temperature persona wrapper)."""
+    base_id, persona_key = split_mortal_engine_id(engine_id)
+    base_engine, base_meta = get_shared_mortal_engine(base_id)
+    if not persona_key or persona_key == "balanced":
+        return base_engine, base_meta
+
+    cache_key = (base_id, persona_key)
+    with _SHARED_LOCK:
+        if cache_key in _SHARED_PERSONA_ENGINES:
+            return _SHARED_PERSONA_ENGINES[cache_key]
+
+        _ensure_mortal_syspath()
+        import torch
+        import numpy as np
+        from engine import MortalEngine, sample_top_p
+
+        p_cfg = MORTAL_PERSONAS[persona_key]
+
+        class PersonaMortalEngine(MortalEngine):
+            def __init__(self, shared_base: Any, cfg: dict[str, Any], full_name: str):
+                super().__init__(
+                    shared_base.brain,
+                    shared_base.dqn,
+                    is_oracle=False,
+                    version=shared_base.version,
+                    device=shared_base.device,
+                    enable_amp=False,
+                    enable_quick_eval=False,
+                    enable_rule_based_agari_guard=True,
+                    name=full_name,
+                    boltzmann_epsilon=float(cfg["boltzmann_epsilon"]),
+                    boltzmann_temp=float(cfg["boltzmann_temp"]),
+                    top_p=float(cfg["top_p"]),
+                )
+                self._p_cfg = cfg
+
+            def _react_batch(self, obs, masks, invisible_obs):
+                obs_t = torch.as_tensor(np.stack(obs, axis=0), device=self.device)
+                masks_t = torch.as_tensor(np.stack(masks, axis=0), device=self.device)
+                phi = self.brain(obs_t)
+                q_raw = self.dqn(phi, masks_t)
+                q_adj = q_raw.clone()
+
+                cfg = self._p_cfg
+                # 1. Optional tail-risk discard pruning (penalize low-Q risky discards)
+                if cfg.get("discard_risk_prune"):
+                    disc_mask = masks_t[:, 0:37]
+                    has_disc = disc_mask.any(dim=-1, keepdim=True)
+                    disc_q = q_raw[:, 0:37].masked_fill(~disc_mask, -1e9)
+                    max_disc = disc_q.max(dim=-1, keepdim=True).values
+                    risky = has_disc & disc_mask & (q_raw[:, 0:37] < (max_disc - 0.30))
+                    q_adj[:, 0:37] = torch.where(risky, q_adj[:, 0:37] - 0.45, q_adj[:, 0:37])
+
+                # 2. Lightweight action-class Q biases (strictly masked to legal actions)
+                if cfg["reach_bias"] != 0.0:
+                    q_adj[:, 37] = torch.where(masks_t[:, 37], q_adj[:, 37] + cfg["reach_bias"], q_adj[:, 37])
+                if cfg["chi_bias"] != 0.0:
+                    q_adj[:, 38:41] = torch.where(masks_t[:, 38:41], q_adj[:, 38:41] + cfg["chi_bias"], q_adj[:, 38:41])
+                if cfg["pon_bias"] != 0.0:
+                    q_adj[:, 41] = torch.where(masks_t[:, 41], q_adj[:, 41] + cfg["pon_bias"], q_adj[:, 41])
+                if cfg["kan_bias"] != 0.0:
+                    q_adj[:, 42] = torch.where(masks_t[:, 42], q_adj[:, 42] + cfg["kan_bias"], q_adj[:, 42])
+                if cfg["ryukyoku_bias"] != 0.0:
+                    q_adj[:, 44] = torch.where(masks_t[:, 44], q_adj[:, 44] + cfg["ryukyoku_bias"], q_adj[:, 44])
+                if cfg["pass_bias"] != 0.0:
+                    can_call = masks_t[:, 38:43].any(dim=-1)
+                    can_win = masks_t[:, 43]
+                    pass_apply = masks_t[:, 45] & can_call & (~can_win)
+                    q_adj[:, 45] = torch.where(pass_apply, q_adj[:, 45] + cfg["pass_bias"], q_adj[:, 45])
+
+                # 3. Never miss an obvious win (hora idx=43) during temperature sampling
+                can_win = masks_t[:, 43]
+                if self.boltzmann_epsilon > 0:
+                    batch_size = obs_t.shape[0]
+                    is_greedy = torch.full((batch_size,), 1.0 - self.boltzmann_epsilon, device=self.device).bernoulli().to(torch.bool)
+                    is_greedy = is_greedy | can_win
+                    logits = (q_adj / max(self.boltzmann_temp, 1e-4)).masked_fill(~masks_t, -torch.inf)
+                    sampled = sample_top_p(logits, self.top_p)
+                    actions = torch.where(is_greedy, q_adj.masked_fill(~masks_t, -1e9).argmax(-1), sampled)
+                else:
+                    batch_size = obs_t.shape[0]
+                    is_greedy = torch.ones(batch_size, dtype=torch.bool, device=self.device)
+                    actions = q_adj.masked_fill(~masks_t, -1e9).argmax(-1)
+
+                return actions.tolist(), q_adj.tolist(), masks_t.tolist(), is_greedy.tolist()
+
+        p_engine = PersonaMortalEngine(base_engine, p_cfg, f"{base_id}@{persona_key}")
+        p_meta = {
+            **base_meta,
+            "persona": persona_key,
+            "persona_name": p_cfg["name"],
+            "display_name": f"{base_meta.get('display_name', base_id)} · {p_cfg['name']}",
+        }
+        _SHARED_PERSONA_ENGINES[cache_key] = (p_engine, p_meta)
+        return p_engine, p_meta
+
+
 def _decode_mortal_action(idx: int, chosen_mjai: dict[str, Any], last_event: Optional[dict[str, Any]], player_id: int) -> tuple[str, dict[str, Any]]:
     if 0 <= idx <= 36:
         pai = MORTAL_TILE_MAP[idx]
@@ -354,7 +565,7 @@ class MortalSeatEngine(BaseSeatEngine):
     def __init__(self, player_id: int, engine_id: str = "mortal", game_mode: str = "4p-red-half"):
         super().__init__(player_id, game_mode)
         self.engine_id = engine_id
-        self._engine, self._meta = get_shared_mortal_engine(engine_id)
+        self._engine, self._meta = get_persona_mortal_engine(engine_id)
         self.name = self._meta.get("display_name", f"Mortal ({engine_id})")
         _ensure_mortal_syspath()
         from libriichi.mjai import Bot

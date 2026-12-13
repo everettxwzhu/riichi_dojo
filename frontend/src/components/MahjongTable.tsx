@@ -1,6 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Coins, Crown, Eye, Play, Receipt, RotateCcw, ShieldAlert, Sparkles, Trophy } from 'lucide-react';
-import { TILE_ZH, WIND_ZH } from '../api';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Coins,
+  Crown,
+  Eye,
+  Loader2,
+  Play,
+  Receipt,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
+import { api, TILE_ZH, WIND_ZH } from '../api';
 import type {
   ArcadeInfo,
   CoachAdvice,
@@ -11,6 +25,7 @@ import type {
   RoundSummary,
   SeatView,
   TableKSessionInfo,
+  TableLeagueInfo,
   TableState,
   TenhouToggles,
   TileItem,
@@ -51,6 +66,7 @@ interface MahjongTableProps {
   caption?: string;
   arcadeInfo?: ArcadeInfo | null;
   kSessionInfo?: TableKSessionInfo | null;
+  leagueInfo?: TableLeagueInfo | null;
   onAction?: (actionIndex: number) => void;
   onNextRound?: () => void;
   onToggle?: (key: keyof TenhouToggles, value: boolean) => void;
@@ -58,6 +74,7 @@ interface MahjongTableProps {
   onRematch?: () => void;
   onNextKHanchan?: () => void;
   onFinishKSession?: () => void;
+  onNextLeagueRound?: () => void;
   onOpenReview?: (replayId: string) => void;
 }
 
@@ -193,6 +210,7 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   caption,
   arcadeInfo = null,
   kSessionInfo = null,
+  leagueInfo = null,
   onAction,
   onNextRound,
   onToggle,
@@ -200,11 +218,13 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
   onRematch,
   onNextKHanchan,
   onFinishKSession,
+  onNextLeagueRound,
   onOpenReview,
 }) => {
   const [showDiff, setShowDiff] = useState(false);
   const [arcadeHintCollapsed, setArcadeHintCollapsed] = useState(false);
   const [mysteryRevealed, setMysteryRevealed] = useState(false);
+  const [liveLeagueInfo, setLiveLeagueInfo] = useState<TableLeagueInfo | null>(leagueInfo);
   const [hoveredTile, setHoveredTile] = useState<string | null>(null);
   const [subMenuType, setSubMenuType] = useState<'chi' | 'kan' | null>(null);
   const [activeSplash, setActiveSplash] = useState<{
@@ -245,6 +265,38 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
     }, winAnimDurationMs);
     return () => clearTimeout(timer);
   }, [winAnimKey, settledWinAnimKey, winAnimDurationMs]);
+
+  useEffect(() => {
+    setLiveLeagueInfo(leagueInfo);
+  }, [leagueInfo]);
+
+  useEffect(() => {
+    if (status !== 'game_end' || !leagueInfo) return;
+    if (liveLeagueInfo?.round_status === 'done' && liveLeagueInfo?.all_npc_done) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const latest = await api.getLeagueRoundStatus(leagueInfo.league_id, leagueInfo.round_number);
+        if (!cancelled && latest?.league_info) {
+          setLiveLeagueInfo(latest.league_info);
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+    const timer = window.setInterval(poll, 1200);
+    poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    status,
+    leagueInfo?.league_id,
+    leagueInfo?.round_number,
+    liveLeagueInfo?.round_status,
+    liveLeagueInfo?.all_npc_done,
+  ]);
 
   useEffect(() => {
     setMysteryRevealed(false);
@@ -621,6 +673,74 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                       </span>
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* === PRO LEAGUE CONDITION FLOATING CARD (top-right during League Hanchan) === */}
+        {liveLeagueInfo && !arcadeInfo && !kSessionInfo && status === 'playing' && (
+          <div className="absolute top-[50px] right-[14px] z-20 flex flex-col items-end">
+            {arcadeHintCollapsed ? (
+              <button
+                type="button"
+                onClick={() => setArcadeHintCollapsed(false)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0d1c17]/92 hover:bg-[#132922]/95 border border-amber-400/50 text-[11px] font-bold text-amber-200 shadow-lg cursor-pointer"
+              >
+                <Trophy className="w-3 h-3 text-amber-300" />
+                联赛 第{liveLeagueInfo.round_number}轮 · {liveLeagueInfo.rule_short}
+              </button>
+            ) : (
+              <div className="w-[222px] rounded-xl bg-[#0d1814]/92 border border-amber-400/50 shadow-2xl px-3 py-2.5 text-left space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-black text-amber-200 truncate">
+                    <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">
+                      第 {liveLeagueInfo.round_number} 轮 · {liveLeagueInfo.rule_short}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setArcadeHintCollapsed(true)}
+                    className="text-[10px] text-stone-400 hover:text-stone-200 cursor-pointer shrink-0"
+                  >
+                    收起
+                  </button>
+                </div>
+                <div className="text-[10px] text-emerald-300/85 flex items-center justify-between">
+                  <span>{liveLeagueInfo.phase_label}</span>
+                  <span className="font-mono text-stone-400">
+                    同轮他桌 {liveLeagueInfo.npc_tables.filter((t) => t.status === 'done').length}/
+                    {liveLeagueInfo.npc_tables.length}
+                  </span>
+                </div>
+                <div className="pt-1 border-t border-white/10 space-y-1 text-[11px]">
+                  {liveLeagueInfo.table_seats.map((seat) => (
+                    <div
+                      key={seat.player_id}
+                      className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-0.5 ${
+                        seat.is_human ? 'bg-amber-500/15 text-amber-200 font-bold' : 'text-stone-200'
+                      }`}
+                    >
+                      <span className="truncate">
+                        <span className="font-mono text-[10px] text-stone-400 mr-1">#{seat.rank}</span>
+                        {seat.name}
+                      </span>
+                      <span
+                        className={`font-mono shrink-0 ${
+                          seat.total_pt > 0
+                            ? 'text-emerald-300'
+                            : seat.total_pt < 0
+                              ? 'text-red-400'
+                              : 'text-stone-400'
+                        }`}
+                      >
+                        {seat.total_pt > 0 ? '+' : ''}
+                        {seat.total_pt.toFixed(1)}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -1308,18 +1428,20 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
         />
       )}
 
-      {/* === GAME END OVERLAY (终局成绩 / 役满体验结语 / 模拟打K雀庄结账单) === */}
+      {/* === GAME END OVERLAY (终局成绩 / 役满体验结语 / 模拟打K雀庄结账单 / 职业联赛滚榜结算) === */}
       {status === 'game_end' && gameSummary && (
         <div className="absolute inset-0 z-40 bg-black/72 backdrop-blur-sm flex items-center justify-center p-4">
           <div
             className={`w-full max-h-[92%] overflow-y-auto bg-[#0e1b17] border border-amber-500/50 rounded-2xl shadow-2xl p-6 text-stone-100 ${
-              kSessionInfo?.latest_hanchan ? 'max-w-[700px]' : 'max-w-[490px]'
+              kSessionInfo?.latest_hanchan || liveLeagueInfo ? 'max-w-[740px]' : 'max-w-[490px]'
             }`}
           >
             <div className="flex items-center justify-between gap-2.5 mb-4">
               <div className="flex items-center gap-2.5">
                 {kSessionInfo ? (
                   <Coins className="w-6 h-6 text-amber-300" />
+                ) : liveLeagueInfo ? (
+                  <Trophy className="w-6 h-6 text-amber-300" />
                 ) : arcadeInfo ? (
                   <Crown className="w-6 h-6 text-amber-300" />
                 ) : (
@@ -1328,11 +1450,13 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                 <h3 className="text-xl font-bold">
                   {kSessionInfo
                     ? `模拟打K · 第 ${kSessionInfo.completed_hanchans}/${kSessionInfo.total_hanchans} 庄结账单`
-                    : arcadeInfo
-                      ? arcadeInfo.achieved_target
-                        ? `圆梦成功 · ${arcadeInfo.title}`
-                        : `体验局结束 · ${arcadeInfo.title}`
-                      : '对局结束 · 终局顺位'}
+                    : liveLeagueInfo
+                      ? `${liveLeagueInfo.title} · 第 ${liveLeagueInfo.round_number} 轮赛果`
+                      : arcadeInfo
+                        ? arcadeInfo.achieved_target
+                          ? `圆梦成功 · ${arcadeInfo.title}`
+                          : `体验局结束 · ${arcadeInfo.title}`
+                        : '对局结束 · 终局顺位'}
                 </h3>
               </div>
               {kSessionInfo && (
@@ -1340,10 +1464,322 @@ export const MahjongTable: React.FC<MahjongTableProps> = ({
                   {kSessionInfo.rules_label}
                 </span>
               )}
+              {liveLeagueInfo && (
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold">
+                  {liveLeagueInfo.rule_short} · {liveLeagueInfo.phase_label}
+                </span>
+              )}
             </div>
 
-            {/* Virtual K-Session Detailed Parlor Checkout */}
-            {kSessionInfo?.latest_hanchan ? (
+            {/* Pro League Round Settlement & Rolling Standings */}
+            {liveLeagueInfo ? (
+              <div className="space-y-4">
+                {/* Champion Banner if season finished */}
+                {liveLeagueInfo.status === 'finished' && liveLeagueInfo.champion && (
+                  <div className="rounded-xl bg-gradient-to-r from-amber-500/25 via-yellow-500/15 to-emerald-900/35 border border-amber-400/60 px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Crown className="w-6 h-6 text-amber-300 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-amber-200">本赛季圆满落幕 · 总冠军诞生！</div>
+                        <div className="text-base font-black text-white">
+                          {liveLeagueInfo.champion.name}
+                          <span className="ml-2 text-xs font-normal text-stone-300">
+                            （{liveLeagueInfo.champion.engine_label}）
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="font-mono text-xl font-black text-amber-300">
+                      {liveLeagueInfo.champion.total_pt >= 0 ? '+' : ''}
+                      {liveLeagueInfo.champion.total_pt.toFixed(1)} pt
+                    </div>
+                  </div>
+                )}
+
+                {/* Your Table (Table 1) Result */}
+                <div className="bg-black/30 rounded-xl border border-white/10 p-3.5 space-y-2">
+                  <div className="text-xs font-bold text-emerald-200 flex items-center justify-between">
+                    <span>第 1 桌（本桌赛果）</span>
+                    <span className="text-[11px] font-normal text-stone-400">{liveLeagueInfo.rule_name}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(() => {
+                      const res = liveLeagueInfo.human_table_result;
+                      if (res) {
+                        return [0, 1, 2, 3]
+                          .sort((a, b) => (res.ranks[a] || 4) - (res.ranks[b] || 4))
+                          .map((i) => {
+                            const isMe = res.player_ids[i] === 'human';
+                            const rk = res.ranks[i];
+                            const pt = res.pts[i];
+                            return (
+                              <div
+                                key={res.player_ids[i]}
+                                className={`flex items-center justify-between px-3 py-2 rounded-lg border ${
+                                  isMe
+                                    ? 'bg-amber-500/15 border-amber-400/55'
+                                    : rk === 1
+                                      ? 'bg-emerald-950/45 border-emerald-500/30'
+                                      : 'bg-black/30 border-white/10'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-6 h-6 rounded-full flex items-center justify-center font-black text-xs shrink-0 ${
+                                      rk === 1
+                                        ? 'bg-amber-400 text-stone-950'
+                                        : rk === 4
+                                          ? 'bg-red-900/75 text-red-200'
+                                          : 'bg-stone-700 text-stone-200'
+                                    }`}
+                                  >
+                                    {rk}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold truncate">
+                                      {res.names[i]}
+                                      {isMe && <span className="ml-1 text-[10px] text-amber-300">(你)</span>}
+                                    </div>
+                                    <div className="text-[10px] text-stone-400 truncate">
+                                      {res.engine_labels[i]}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="text-right font-mono shrink-0 ml-2">
+                                  <div
+                                    className={`text-sm font-black ${
+                                      pt >= 0 ? 'text-emerald-300' : 'text-red-400'
+                                    }`}
+                                  >
+                                    {pt >= 0 ? '+' : ''}
+                                    {pt.toFixed(1)} pt
+                                  </div>
+                                  <div className="text-[11px] text-stone-300">
+                                    {res.scores[i].toLocaleString()} 点
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          });
+                      }
+                      return [0, 1, 2, 3]
+                        .sort((a, b) => (gameSummary.ranks[a] || 4) - (gameSummary.ranks[b] || 4))
+                        .map((seat) => (
+                          <div
+                            key={seat}
+                            className="flex items-center justify-between px-3 py-2 rounded-lg bg-black/30 border border-white/10 text-xs"
+                          >
+                            <span>
+                              #{gameSummary.ranks[seat]} {gameSummary.names[seat]}
+                            </span>
+                            <span className="font-mono font-bold">{gameSummary.scores[seat]} 点</span>
+                          </div>
+                        ));
+                    })()}
+                  </div>
+                </div>
+
+                {/* Same-Round Real-Model NPC Tables Status */}
+                {liveLeagueInfo.npc_tables.length > 0 && (
+                  <div className="bg-black/30 rounded-xl border border-white/10 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-stone-200">同轮其余 NPC 真实模型对局</span>
+                      {!liveLeagueInfo.all_npc_done ? (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] text-amber-300">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          模型实时推理结算中…
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-emerald-300 font-semibold">全桌完赛 · 已计入总榜</span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {liveLeagueInfo.npc_tables.map((nt) => (
+                        <div
+                          key={nt.table_index}
+                          className="rounded-lg bg-black/35 border border-white/10 px-3 py-2 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="font-bold text-stone-300">第 {nt.table_index} 桌</span>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                nt.status === 'done'
+                                  ? 'text-emerald-300'
+                                  : nt.status === 'running'
+                                    ? 'text-amber-300'
+                                    : nt.status === 'error'
+                                      ? 'text-red-400'
+                                      : 'text-stone-400'
+                              }`}
+                            >
+                              {nt.status === 'done' ? '已完赛' : nt.progress || '等待开局'}
+                            </span>
+                          </div>
+                          {nt.result ? (
+                            <div className="space-y-0.5">
+                              {[0, 1, 2, 3]
+                                .sort((a, b) => (nt.result!.ranks[a] || 4) - (nt.result!.ranks[b] || 4))
+                                .map((i) => (
+                                  <div key={nt.result!.player_ids[i]} className="flex items-center justify-between">
+                                    <span className="text-stone-200 truncate">
+                                      <span className="text-stone-500 mr-1">{nt.result!.ranks[i]}.</span>
+                                      {nt.result!.names[i]}
+                                    </span>
+                                    <span
+                                      className={`font-mono ${
+                                        nt.result!.pts[i] >= 0 ? 'text-emerald-300' : 'text-red-400'
+                                      }`}
+                                    >
+                                      {nt.result!.pts[i] >= 0 ? '+' : ''}
+                                      {nt.result!.pts[i].toFixed(1)}
+                                    </span>
+                                  </div>
+                                ))}
+                            </div>
+                          ) : (
+                            <div className="text-stone-400 py-1 flex items-center gap-1.5">
+                              <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
+                              真实模型对局进行中（{nt.progress || '排队中'}）…
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Updated Rolling League Standings */}
+                <div className="bg-black/30 rounded-xl border border-white/10 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-amber-200">
+                      联赛最新滚榜（{liveLeagueInfo.round_status === 'done' ? '已更新' : '待全桌完赛更新'}）
+                    </span>
+                    {liveLeagueInfo.human_standing && (
+                      <span className="text-[11px] font-mono text-stone-300">
+                        你的实时排名：<b className="text-amber-300">#{liveLeagueInfo.human_standing.rank}</b>（
+                        {liveLeagueInfo.human_standing.total_pt >= 0 ? '+' : ''}
+                        {liveLeagueInfo.human_standing.total_pt.toFixed(1)} pt）
+                      </span>
+                    )}
+                  </div>
+                  <div className="max-h-[210px] overflow-y-auto">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="text-[10px] text-stone-400 border-b border-white/10">
+                          <th className="py-1 px-2">排名</th>
+                          <th className="py-1 px-2">选手</th>
+                          <th className="py-1 px-2 text-right">本轮</th>
+                          <th className="py-1 px-2 text-right">累计 pt</th>
+                          <th className="py-1 px-2 text-right">均顺</th>
+                        </tr>
+                      </thead>
+                      <tbody className="font-mono">
+                        {liveLeagueInfo.all_standings.map((row) => (
+                          <tr
+                            key={row.player_id}
+                            className={`border-b border-white/5 ${
+                              row.is_human
+                                ? 'bg-amber-500/15 font-bold'
+                                : row.rank === 4
+                                  ? 'border-b-amber-400/45'
+                                  : ''
+                            }`}
+                          >
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <span className="font-bold text-stone-100">#{row.rank}</span>
+                              {row.rank_delta > 0 && (
+                                <span className="ml-1 inline-flex items-center text-[10px] text-emerald-300">
+                                  <ArrowUp className="w-2.5 h-2.5" />
+                                  {row.rank_delta}
+                                </span>
+                              )}
+                              {row.rank_delta < 0 && (
+                                <span className="ml-1 inline-flex items-center text-[10px] text-red-400">
+                                  <ArrowDown className="w-2.5 h-2.5" />
+                                  {Math.abs(row.rank_delta)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2 font-sans">
+                              <span className={row.is_human ? 'text-amber-200' : 'text-stone-100'}>
+                                {row.name}
+                              </span>
+                              <span className="ml-1.5 text-[10px] text-stone-500">{row.style_tag}</span>
+                            </td>
+                            <td
+                              className={`py-1.5 px-2 text-right ${
+                                row.last_pt > 0
+                                  ? 'text-emerald-300'
+                                  : row.last_pt < 0
+                                    ? 'text-red-400'
+                                    : 'text-stone-500'
+                              }`}
+                            >
+                              {row.last_pt > 0 ? '+' : ''}
+                              {row.last_pt.toFixed(1)}
+                            </td>
+                            <td
+                              className={`py-1.5 px-2 text-right font-bold ${
+                                row.total_pt > 0
+                                  ? 'text-emerald-300'
+                                  : row.total_pt < 0
+                                    ? 'text-red-400'
+                                    : 'text-stone-300'
+                              }`}
+                            >
+                              {row.total_pt > 0 ? '+' : ''}
+                              {row.total_pt.toFixed(1)}
+                            </td>
+                            <td className="py-1.5 px-2 text-right text-stone-300">
+                              {row.games > 0 ? row.avg_rank.toFixed(2) : '-'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Action Footer */}
+                <div className="pt-1 flex flex-wrap items-center justify-end gap-2.5">
+                  {liveLeagueInfo.round_status === 'done' &&
+                    liveLeagueInfo.status !== 'finished' &&
+                    (liveLeagueInfo.status === 'regular' || liveLeagueInfo.human_standing?.in_finals) &&
+                    onNextLeagueRound && (
+                      <button
+                        type="button"
+                        onClick={onNextLeagueRound}
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg font-black text-sm bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-stone-950 shadow-lg cursor-pointer"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        {liveLeagueInfo.status === 'finals' && liveLeagueInfo.round_phase === 'regular'
+                          ? '晋级四强！开启决定战'
+                          : `进入第 ${liveLeagueInfo.round_number + 1} 轮`}
+                      </button>
+                    )}
+                  {onOpenReview && gameSummary.replay_id && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReview(gameSummary.replay_id)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4" />
+                      立即 AI 复盘
+                    </button>
+                  )}
+                  {onNewGame && (
+                    <button
+                      type="button"
+                      onClick={onNewGame}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-semibold text-sm bg-stone-700 hover:bg-stone-600 text-white cursor-pointer"
+                    >
+                      <Trophy className="w-4 h-4 text-amber-300" />
+                      返回职业联赛总榜
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : kSessionInfo?.latest_hanchan ? (
               <div className="space-y-4">
                 <div className="overflow-x-auto bg-black/30 rounded-xl border border-white/10 p-3">
                   <table className="w-full text-xs text-left border-collapse">

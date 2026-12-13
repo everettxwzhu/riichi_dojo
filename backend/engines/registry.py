@@ -76,13 +76,26 @@ def list_engines() -> list[EngineInfo]:
 def get_engine_display_name(engine_id: str) -> str:
     if engine_id == "human":
         return "你"
+    if "@" in engine_id:
+        from backend.engines.mortal_engine import MORTAL_PERSONAS, split_mortal_engine_id
+        base_id, p_key = split_mortal_engine_id(engine_id)
+        base_name = get_engine_display_name(base_id)
+        if p_key and p_key in MORTAL_PERSONAS:
+            return f"{base_name} · {MORTAL_PERSONAS[p_key]['name']}"
     for e in list_engines():
         if e.id == engine_id:
             return e.name
     return engine_id
 
 
-def create_seat_engine(engine_id: str, player_id: int, game_mode: str = "4p-red-half") -> BaseSeatEngine:
+def create_seat_engine(
+    engine_id: str,
+    player_id: int,
+    game_mode: str = "4p-red-half",
+    *,
+    akadora: bool = True,
+    fast_base: bool = False,
+) -> BaseSeatEngine:
     if engine_id.startswith("mortal"):
         ok, detail = probe_mortal(engine_id)
         if ok:
@@ -91,7 +104,13 @@ def create_seat_engine(engine_id: str, player_id: int, game_mode: str = "4p-red-
     if engine_id.startswith("akochan"):
         ok, detail = probe_akochan()
         if ok:
-            return AkochanSeatEngine(player_id=player_id, engine_id=engine_id, game_mode=game_mode)
+            return AkochanSeatEngine(
+                player_id=player_id,
+                engine_id=engine_id,
+                game_mode=game_mode,
+                akadora=akadora,
+                fast_base=fast_base,
+            )
         raise RuntimeError(f"Akochan 引擎不可用: {detail}")
     if engine_id in ("balanced", "efficiency", "tsumogiri"):
         return BuiltinSeatEngine(player_id=player_id, style=engine_id, game_mode=game_mode)

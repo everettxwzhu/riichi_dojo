@@ -11,6 +11,9 @@ import type {
   KRulesConfig,
   KSessionOverviewResponse,
   KSessionRecord,
+  LeagueOverviewResponse,
+  LeagueRecord,
+  LeagueRuleId,
   LlmSettingsPublic,
   MistakeAnswerGrade,
   MistakeDeckResponse,
@@ -23,6 +26,7 @@ import type {
   ResumableGameInfo,
   ReviewReport,
   ScoreQuizProblem,
+  TableLeagueInfo,
   TableState,
   TenhouToggles,
 } from './types';
@@ -378,6 +382,50 @@ export const api = {
     ),
   deleteKSessionHistory: (sessionId: string) =>
     jsonFetch<{ ok: boolean }>(`/api/k-session/history/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Pro Mahjong League
+  getLeagueState: () => jsonFetch<LeagueOverviewResponse>('/api/league/state'),
+  createLeague: (payload: {
+    title: string;
+    human_name: string;
+    rule_preset: LeagueRuleId;
+    mode: '4p-red-half' | '4p-red-east';
+    num_players: 8 | 12 | 16;
+    regular_rounds: number;
+    has_finals: boolean;
+    finals_rounds: number;
+    finals_halve_pts: boolean;
+    save_replays: boolean;
+    ai_delay_ms: number;
+    custom_npcs?: { player_id?: string; name: string; engine_id: string }[];
+  }) =>
+    jsonFetch<{ league: LeagueRecord }>('/api/league/create', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  startLeagueRound: (leagueId: string) =>
+    jsonFetch<{ league: LeagueRecord; game_id: string; state: TableState }>(
+      `/api/league/${encodeURIComponent(leagueId)}/start-round`,
+      { method: 'POST' },
+    ),
+  getLeagueRoundStatus: (leagueId: string, roundNumber: number) =>
+    jsonFetch<{ league_info: TableLeagueInfo }>(
+      `/api/league/${encodeURIComponent(leagueId)}/round-status/${roundNumber}`,
+    ),
+  simLeagueFinalsRound: (leagueId: string, roundNumber: number) =>
+    jsonFetch<{ league: LeagueRecord }>(
+      `/api/league/${encodeURIComponent(leagueId)}/sim-finals-round/${roundNumber}`,
+      { method: 'POST' },
+    ),
+  finishLeagueEarly: (leagueId: string) =>
+    jsonFetch<{ league: LeagueRecord | null }>(
+      `/api/league/${encodeURIComponent(leagueId)}/finish`,
+      { method: 'POST' },
+    ),
+  deleteLeagueHistory: (leagueId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/league/history/${encodeURIComponent(leagueId)}`, {
       method: 'DELETE',
     }),
 };

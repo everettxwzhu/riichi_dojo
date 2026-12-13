@@ -35,7 +35,7 @@ class KRulesConfig(BaseModel):
     top_fee: int = 20  # 一位额外头赏场代（¥，雀庄常见トップ賞）
     total_hanchans: int = 4  # 一节包含多少个半庄（2/4/6/8）
     mode: Literal["4p-red-half", "4p-red-east"] = "4p-red-half"
-    rule_preset: Literal["tenhou", "majsoul", "mleague"] = "majsoul"
+    rule_preset: Literal["tenhou", "majsoul", "mleague", "saikouisen", "jpml_a", "parlor_official"] = "majsoul"
     seat_engines: list[str] = Field(default_factory=lambda: ["human", "mortal", "akochan", "balanced"])
     first_dealer_mode: Literal["random", "rotate", "fixed_east"] = "random"
     random_first_dealer: bool = True

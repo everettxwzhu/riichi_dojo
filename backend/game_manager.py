@@ -15,6 +15,7 @@ from riichi_engine import ActionType, MeldType, RuleConfig
 from backend.engines.base import BaseSeatEngine, EngineDecision
 from backend.engines.registry import create_seat_engine, get_engine_display_name, list_engines
 from backend.k_session import KRulesConfig, compute_round_shugi, k_session_store
+from backend.league import build_rust_rule_for_preset, league_store
 from backend.llm_protocol import build_rdmp_packet
 from backend.yaku_arcade import (
     build_arcade_scenario_env,
@@ -119,7 +120,27 @@ def _action_response_priority(atype: ActionType) -> int:
     return 0
 
 
-def mask_event_for_player(ev: dict[str, Any], player_id: int) -> dict[str, Any]:
+def _strip_aka_pai(p: str) -> str:
+    return p[:-1] if len(p) == 3 and p[0] == "5" and p[2] == "r" else p
+
+
+def _strip_aka_event(ev: dict[str, Any]) -> dict[str, Any]:
+    out = dict(ev)
+    if isinstance(out.get("pai"), str):
+        out["pai"] = _strip_aka_pai(out["pai"])
+    if isinstance(out.get("dora_marker"), str):
+        out["dora_marker"] = _strip_aka_pai(out["dora_marker"])
+    if isinstance(out.get("consumed"), list):
+        out["consumed"] = [_strip_aka_pai(x) if isinstance(x, str) else x for x in out["consumed"]]
+    if isinstance(out.get("tehais"), list):
+        out["tehais"] = [
+            [_strip_aka_pai(x) if isinstance(x, str) else x for x in h] if isinstance(h, list) else h
+            for h in out["tehais"]
+        ]
+    return out
+
+
+def mask_event_for_player(ev: dict[str, Any], player_id: int, *, strip_aka: bool = False) -> dict[str, Any]:
     """Produce the exact MJAI event visible to `player_id` (hiding opponent private tiles)."""
     t = ev.get("type")
     if t == "start_kyoku":
@@ -129,10 +150,10 @@ def mask_event_for_player(ev: dict[str, Any], player_id: int) -> dict[str, Any]:
             list(tehais[p]) if p == player_id else ["?"] * len(tehais[p])
             for p in range(len(tehais))
         ]
-        return masked
+        return _strip_aka_event(masked) if strip_aka else masked
     if t == "tsumo" and ev.get("actor") != player_id:
         return {"type": "tsumo", "actor": ev["actor"], "pai": "?"}
-    return ev
+    return _strip_aka_event(ev) if strip_aka else ev
 
 
 def format_kyoku_label(round_wind: str, kyoku_num: int) -> str:
@@ -142,11 +163,7 @@ def format_kyoku_label(round_wind: str, kyoku_num: int) -> str:
 
 
 def _build_rule_config(preset: str, mode: str) -> RuleConfig:
-    if preset == "mleague":
-        return RuleConfig.mleague(mode)
-    if preset == "majsoul":
-        return RuleConfig.majsoul(mode)
-    return RuleConfig.tenhou(mode)
+    return build_rust_rule_for_preset(preset, mode)
 
 
 def _calc_tier_label(han: int, fu: int, yakuman: bool, kiriage: bool = False) -> str:
@@ -296,9 +313,13 @@ class GameSession:
         k_session_id: Optional[str] = None,
         k_rules: Optional[KRulesConfig] = None,
         first_dealer_override: Optional[int] = None,
+        league_id: Optional[str] = None,
+        league_round: Optional[int] = None,
+        league_player_ids: Optional[list[str]] = None,
     ):
         self.game_id = game_id_override or uuid.uuid4().hex[:10]
         self.config = config
+        self._akadora: bool = bool(_build_rule_config(config.rule_preset, config.mode).akadora)
         self.persist_checkpoint = persist_checkpoint
         self.persist_replay = persist_replay
         self.arcade_info: Optional[dict[str, Any]] = dict(arcade_info) if arcade_info else None
@@ -307,6 +328,10 @@ class GameSession:
         self._k_settled: bool = False
         self._last_tobi_winner: Optional[int] = None
         self._last_tobi_loser: Optional[int] = None
+        self.league_id: Optional[str] = league_id
+        self.league_round: Optional[int] = league_round
+        self.league_player_ids: Optional[list[str]] = list(league_player_ids) if league_player_ids else None
+        self._league_settled: bool = False
         self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if prebuilt_env is not None:
             self.env, self.obs_dict = prebuilt_env
@@ -348,9 +373,13 @@ class GameSession:
             if seat != config.human_seat:
                 eid = config.seat_engines[seat]
                 try:
-                    self.seat_engines[seat] = create_seat_engine(eid, player_id=seat, game_mode=self._ai_game_mode)
+                    self.seat_engines[seat] = create_seat_engine(
+                        eid, player_id=seat, game_mode=self._ai_game_mode, akadora=self._akadora
+                    )
                 except Exception:
-                    self.seat_engines[seat] = create_seat_engine("balanced", player_id=seat, game_mode=self._ai_game_mode)
+                    self.seat_engines[seat] = create_seat_engine(
+                        "balanced", player_id=seat, game_mode=self._ai_game_mode, akadora=self._akadora
+                    )
 
         # Coach engine
         self.coach_engine_id = config.coach_engine
@@ -505,6 +534,9 @@ class GameSession:
                 self.last_banner = {"id": self.banner_seq, "seat": actor, "text": zh, "kind": "hora", "step_id": self.step_id}
                 self._last_step_was_call = True
 
+    def _disp_pai(self, pai: str) -> str:
+        return pai[:-1] if (not self._akadora and pai.endswith("r")) else pai
+
     def _current_round_meta(self) -> tuple[str, int, int, int, int]:
         """Return (round_wind_str, kyoku_num_1_to_4, honba, riichi_sticks, oya)."""
         wind_map = {0: "E", 1: "S", 2: "W", 3: "N"}
@@ -522,7 +554,7 @@ class GameSession:
 
         rw, knum, honba, rsticks, oya = self._current_round_meta()
         kyoku_label = format_kyoku_label(rw, knum)
-        dora_inds = [tid_to_mjai(t) for t in self.env.dora_indicators]
+        dora_inds = [self._disp_pai(tid_to_mjai(t)) for t in self.env.dora_indicators]
         dora_tiles = [dora_from_indicator(ind) for ind in dora_inds]
         scores = list(self.env.scores())
         remaining = int(self.env.remaining_tiles)
@@ -543,16 +575,16 @@ class GameSession:
                 rem = list(raw_hand)
                 if drawn_tid is not None and drawn_tid in rem:
                     rem.remove(drawn_tid)
-                    dpai = tid_to_mjai(drawn_tid)
+                    dpai = self._disp_pai(tid_to_mjai(drawn_tid))
                     drawn_item = TileItem(tid=drawn_tid, pai=dpai, is_red=is_red_five(dpai))
-                rem_pairs = [(tid, tid_to_mjai(tid)) for tid in rem]
+                rem_pairs = [(tid, self._disp_pai(tid_to_mjai(tid))) for tid in rem]
                 rem_pairs.sort(key=lambda x: tile_sort_key(x[1]))
                 hand_items = [TileItem(tid=tid, pai=p, is_red=is_red_five(p)) for tid, p in rem_pairs]
 
             meld_items: list[MeldItem] = []
             for m in self.env.melds[seat]:
-                mtiles = [tid_to_mjai(t) for t in m.tiles]
-                ctile = tid_to_mjai(m.called_tile) if m.called_tile is not None else None
+                mtiles = [self._disp_pai(tid_to_mjai(t)) for t in m.tiles]
+                ctile = self._disp_pai(tid_to_mjai(m.called_tile)) if m.called_tile is not None else None
                 meld_items.append(
                     MeldItem(
                         type=_meld_type_str(m.meld_type),
@@ -562,6 +594,20 @@ class GameSession:
                         opened=bool(m.opened),
                     )
                 )
+
+            disp_discards = (
+                [
+                    DiscardItem(
+                        pai=self._disp_pai(d.pai),
+                        tsumogiri=d.tsumogiri,
+                        is_riichi=d.is_riichi,
+                        called=d.called,
+                    )
+                    for d in self.rivers[seat]
+                ]
+                if not self._akadora
+                else list(self.rivers[seat])
+            )
 
             players.append(
                 SeatView(
@@ -575,7 +621,7 @@ class GameSession:
                     hand_count=len(raw_hand),
                     hand=hand_items,
                     drawn_tile=drawn_item,
-                    discards=list(self.rivers[seat]),
+                    discards=disp_discards,
                     melds=meld_items,
                 )
             )
@@ -612,6 +658,10 @@ class GameSession:
                     except Exception:
                         pass
                     # Best shanten achievable after a discard
+                    if not self._akadora:
+                        for k_pai, v_hint in list(discard_hints.items()):
+                            if k_pai.endswith("r") and k_pai[:-1] not in discard_hints:
+                                discard_hints[k_pai[:-1]] = v_hint
                     if discard_hints:
                         shanten = min(h["shanten"] for h in discard_hints.values())
                         is_tenpai = shanten == 0
@@ -739,6 +789,11 @@ class GameSession:
                 if self.k_session_id
                 else None
             ),
+            league_info=(
+                league_store.build_table_league_info(self.league_id, self.league_round)
+                if (self.league_id and self.league_round)
+                else None
+            ),
         )
 
     def get_state(self) -> TableState:
@@ -771,7 +826,7 @@ class GameSession:
             return None
         log = self._mjai_log
         cursor = self.seat_cursors[seat]
-        new_evs = [mask_event_for_player(ev, seat) for ev in log[cursor:]]
+        new_evs = [mask_event_for_player(ev, seat, strip_aka=(not self._akadora)) for ev in log[cursor:]]
         self.seat_cursors[seat] = len(log)
         try:
             return await eng.feed_events(new_evs, need_action=need_action, obs=obs)
@@ -862,7 +917,7 @@ class GameSession:
             return cached
 
         log = self._mjai_log
-        new_evs = [mask_event_for_player(ev, human_seat) for ev in log[self.coach_cursor :]]
+        new_evs = [mask_event_for_player(ev, human_seat, strip_aka=(not self._akadora)) for ev in log[self.coach_cursor :]]
         self.coach_cursor = len(log)
 
         used_engine_id = self.coach.engine_id
@@ -876,7 +931,7 @@ class GameSession:
                 # Re-sync from start of match cleanly if cursor was already at end (never silently swap engines!)
                 await self.coach.close()
                 self.coach = create_seat_engine(self.coach_engine_id, player_id=human_seat, game_mode=self._ai_game_mode)
-                full_evs = [mask_event_for_player(ev, human_seat) for ev in log]
+                full_evs = [mask_event_for_player(ev, human_seat, strip_aka=(not self._akadora)) for ev in log]
                 decision = await self.coach.feed_events(full_evs, need_action=True, obs=human_obs)
                 used_engine_id = self.coach.engine_id
                 used_engine_name = self.coach.name
@@ -957,7 +1012,12 @@ class GameSession:
                     await self.coach.close()
                 self.coach_engine_id = engine_id
                 try:
-                    self.coach = create_seat_engine(engine_id, player_id=self.config.human_seat, game_mode=self._ai_game_mode)
+                    self.coach = create_seat_engine(
+                        engine_id,
+                        player_id=self.config.human_seat,
+                        game_mode=self._ai_game_mode,
+                        akadora=self._akadora,
+                    )
                 except Exception:
                     self.coach_engine_id = "balanced"
                     self.coach = create_seat_engine("balanced", player_id=self.config.human_seat, game_mode=self._ai_game_mode)
@@ -1072,7 +1132,7 @@ class GameSession:
         net_deltas = [scores_after[i] - start_scores[i] for i in range(4)]
         tenpai_seats = [int(s) for s in rr.get("tenpai_seats", [])]
         wall_hash = str(rr.get("wall_hash", ""))
-        kiriage = self.config.rule_preset == "mleague"
+        kiriage = self.config.rule_preset in ("mleague", "saikouisen")
 
         winners: list[WinnerDetail] = []
         dora_inds_for_snap: list[str] = []
@@ -1081,8 +1141,8 @@ class GameSession:
             is_oya = bool(w["is_oya"])
             is_tsumo = bool(w["is_tsumo"])
             from_seat = int(w["from_seat"])
-            w_tile = tid_to_mjai(int(w["winning_tile"]))
-            hand_strs = sorted([tid_to_mjai(int(t)) for t in w["hand"]], key=tile_sort_key)
+            w_tile = self._disp_pai(tid_to_mjai(int(w["winning_tile"])))
+            hand_strs = sorted([self._disp_pai(tid_to_mjai(int(t))) for t in w["hand"]], key=tile_sort_key)
             sc = w["score"]
             han = int(sc["han"])
             fu = int(sc["fu"])
@@ -1101,15 +1161,17 @@ class GameSession:
             meld_items = [
                 MeldItem(
                     type=_meld_type_str(m["meld_type"]),
-                    tiles=[tid_to_mjai(int(t)) for t in m["tiles"]],
-                    called_tile=tid_to_mjai(int(m["called_tile"])) if m.get("called_tile") is not None else None,
+                    tiles=[self._disp_pai(tid_to_mjai(int(t))) for t in m["tiles"]],
+                    called_tile=self._disp_pai(tid_to_mjai(int(m["called_tile"])))
+                    if m.get("called_tile") is not None
+                    else None,
                     from_who=m.get("from_who"),
                     opened=bool(m["opened"]),
                 )
                 for m in w.get("melds", [])
             ]
-            dora_strs = [tid_to_mjai(int(t)) for t in w.get("dora_indicators", [])]
-            ura_strs = [tid_to_mjai(int(t)) for t in w.get("ura_dora_indicators", [])]
+            dora_strs = [self._disp_pai(tid_to_mjai(int(t))) for t in w.get("dora_indicators", [])]
+            ura_strs = [self._disp_pai(tid_to_mjai(int(t))) for t in w.get("ura_dora_indicators", [])]
             if dora_strs and not dora_inds_for_snap:
                 dora_inds_for_snap = dora_strs
             yaku_items = [
@@ -1161,7 +1223,7 @@ class GameSession:
         all_hands_tids: list[list[int]] = [[int(t) for t in h] for h in rr.get("all_hands", [[], [], [], []])]
         all_melds_raw: list[list[dict[str, Any]]] = rr.get("all_melds", [[], [], [], []])
         all_hands = [
-            sorted([tid_to_mjai(t) for t in all_hands_tids[p]], key=tile_sort_key)
+            sorted([self._disp_pai(tid_to_mjai(t)) for t in all_hands_tids[p]], key=tile_sort_key)
             for p in range(4)
         ]
 
@@ -1245,7 +1307,8 @@ class GameSession:
             honba=rr_honba,
             rsticks=rr_rsticks,
             oya=rr_oya,
-            dora_inds=dora_inds_for_snap or [tid_to_mjai(t) for t in self.env.dora_indicators],
+            dora_inds=dora_inds_for_snap
+            or [self._disp_pai(tid_to_mjai(t)) for t in self.env.dora_indicators],
             riichi_flags=pre_riichi_declared,
             scores_after=scores_after,
             wall_hash=wall_hash,
@@ -1270,12 +1333,17 @@ class GameSession:
     ) -> TableState:
         players: list[SeatView] = []
         for seat in range(4):
-            pairs = sorted([(tid, tid_to_mjai(tid)) for tid in hands_tids[seat]], key=lambda x: tile_sort_key(x[1]))
+            pairs = sorted(
+                [(tid, self._disp_pai(tid_to_mjai(tid))) for tid in hands_tids[seat]],
+                key=lambda x: tile_sort_key(x[1]),
+            )
             meld_items = [
                 MeldItem(
                     type=_meld_type_str(m["meld_type"]),
-                    tiles=[tid_to_mjai(int(t)) for t in m["tiles"]],
-                    called_tile=tid_to_mjai(int(m["called_tile"])) if m.get("called_tile") is not None else None,
+                    tiles=[self._disp_pai(tid_to_mjai(int(t))) for t in m["tiles"]],
+                    called_tile=self._disp_pai(tid_to_mjai(int(m["called_tile"])))
+                    if m.get("called_tile") is not None
+                    else None,
                     from_who=m.get("from_who"),
                     opened=bool(m["opened"]),
                 )
@@ -1332,6 +1400,11 @@ class GameSession:
             k_session_info=(
                 k_session_store.build_table_k_info(self.k_session_id)
                 if self.k_session_id
+                else None
+            ),
+            league_info=(
+                league_store.build_table_league_info(self.league_id, self.league_round)
+                if (self.league_id and self.league_round)
                 else None
             ),
         )
@@ -1438,6 +1511,16 @@ class GameSession:
                 names=list(self.player_names),
                 tobi_winner_seat=self._last_tobi_winner,
                 tobi_loser_seat=self._last_tobi_loser,
+            )
+        if self.league_id and self.league_round and self.league_player_ids and not self._league_settled:
+            self._league_settled = True
+            league_store.record_human_table_result(
+                self.league_id,
+                self.league_round,
+                table_player_ids=self.league_player_ids,
+                scores=final_scores,
+                ranks=final_ranks,
+                replay_id=replay_id,
             )
         self.game_summary = GameSummary(
             game_id=self.game_id,
@@ -2126,6 +2209,84 @@ class GameManager:
             raise ValueError("本节全部半庄已完成")
         game_sess = await self._launch_k_hanchan(k_sess, hanchan_index=next_idx)
         return k_sess, game_sess
+
+    async def start_league_round(
+        self,
+        league_id: str,
+        round_number: Optional[int] = None,
+    ) -> tuple[dict[str, Any], GameSession]:
+        league = league_store.get_league(league_id)
+        if not league:
+            raise ValueError("未找到该职业联赛")
+        if league.get("status") == "finished":
+            raise ValueError("该联赛赛季已完结")
+
+        rnum = int(round_number or league.get("current_round", 1))
+        rnd = next((r for r in league["rounds"] if int(r["round_number"]) == rnum), None)
+        if not rnd:
+            raise ValueError(f"未找到第 {rnum} 轮赛程")
+        if rnd["status"] == "done":
+            raise ValueError(f"第 {rnum} 轮已完成结算")
+
+        tbl = rnd["human_table"]
+        if "human" not in tbl["player_ids"]:
+            raise ValueError("你未进入本轮决定战，可点击后台模型演算决出冠军")
+
+        # Reuse active unfinished game if player temporarily left the table
+        cur_gid = league.get("current_game_id")
+        if cur_gid and cur_gid in self.sessions:
+            existing = self.sessions[cur_gid]
+            if existing.league_id == league_id and existing.league_round == rnum and existing.status != "game_end" and not existing.env.done():
+                league_store.ensure_background_npc_tables(league_id, rnum)
+                return league, existing
+
+        if len(self.sessions) > 6:
+            oldest_id = next(iter(self.sessions))
+            old = self.sessions.pop(oldest_id)
+            await old.close()
+
+        roster_by_id = {p["player_id"]: p for p in league["roster"]}
+        pids = list(tbl["player_ids"])
+        # Ensure human sits at seat 0
+        if pids[0] != "human":
+            pids = ["human"] + [p for p in pids if p != "human"]
+            tbl["player_ids"] = pids
+
+        names = [roster_by_id[pid]["name"] for pid in pids]
+        seat_engines = [
+            "human" if pid == "human" else roster_by_id[pid]["engine_id"]
+            for pid in pids
+        ]
+        lcfg = league["config"]
+        cfg = GameConfig(
+            mode=lcfg["mode"],
+            rule_preset=lcfg["rule_preset"],
+            random_first_dealer=True,
+            human_seat=0,
+            seat_engines=seat_engines,
+            coach_engine="mortal",
+            coach_mode="off",
+            ai_delay_ms=max(120, min(1200, int(lcfg.get("ai_delay_ms", 680)))),
+        )
+        session = GameSession(
+            cfg,
+            player_names_override=names,
+            persist_checkpoint=False,
+            persist_replay=bool(lcfg.get("save_replays", True)),
+            league_id=league_id,
+            league_round=rnum,
+            league_player_ids=pids,
+        )
+        rnd["status"] = "playing"
+        tbl["status"] = "playing"
+        league["current_game_id"] = session.game_id
+        league_store._save()
+
+        # Kick off ALL other NPC tables in this round immediately with REAL model inference!
+        league_store.ensure_background_npc_tables(league_id, rnum)
+
+        self.sessions[session.game_id] = session
+        return league, session
 
     def get(self, game_id: str) -> Optional[GameSession]:
         return self.sessions.get(game_id)

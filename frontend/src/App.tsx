@@ -13,10 +13,12 @@ import {
   RotateCcw,
   Sparkles,
   Target,
+  Trophy,
 } from 'lucide-react';
 import { api, gameWsUrl } from './api';
 import { CoachPanel } from './components/CoachPanel';
 import { KParlorPage } from './components/KParlorPage';
+import { LeaguePage } from './components/LeaguePage';
 import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { LlmShareModal } from './components/LlmShareModal';
 import { LobbyPage, type StartMatchOptions } from './components/LobbyPage';
@@ -29,7 +31,9 @@ import { YakuArcadePage } from './components/YakuArcadePage';
 import type { CoachAdvice, EngineInfo, GameConfig, KRulesConfig, RdmpPacket, TableState, TenhouToggles } from './types';
 
 export default function App() {
-  const [view, setView] = useState<'lobby' | 'arcade' | 'parlor' | 'play' | 'training' | 'review' | 'stats'>('lobby');
+  const [view, setView] = useState<
+    'lobby' | 'league' | 'arcade' | 'parlor' | 'play' | 'training' | 'review' | 'stats'
+  >('lobby');
   const [engines, setEngines] = useState<EngineInfo[]>([]);
   const [gameState, setGameState] = useState<TableState | null>(null);
   const [lastConfig, setLastConfig] = useState<GameConfig | null>(null);
@@ -39,6 +43,7 @@ export default function App() {
     aiDelayMs: number;
   } | null>(null);
   const [activeKSessionId, setActiveKSessionId] = useState<string | null>(null);
+  const [activeLeagueId, setActiveLeagueId] = useState<string | null>(null);
   const [showHelpers, setShowHelpers] = useState(false);
   const [showCoachDrawer, setShowCoachDrawer] = useState(false);
   const [scoreQuizEnabled, setScoreQuizEnabled] = useState(true);
@@ -114,6 +119,7 @@ export default function App() {
       setLastConfig(config);
       setLastArcadeReq(null);
       setActiveKSessionId(null);
+      setActiveLeagueId(null);
       setShowHelpers(helpers);
       setShowCoachDrawer(drawer);
       setView('play');
@@ -136,6 +142,7 @@ export default function App() {
       setErrorMsg('');
       setLastArcadeReq({ scenarioId, difficulty, aiDelayMs });
       setActiveKSessionId(null);
+      setActiveLeagueId(null);
       setShowHelpers(true);
       setShowCoachDrawer(false);
       setView('play');
@@ -161,6 +168,7 @@ export default function App() {
     async (rules: KRulesConfig) => {
       setErrorMsg('');
       setLastArcadeReq(null);
+      setActiveLeagueId(null);
       setShowHelpers(false);
       setShowCoachDrawer(false);
       setView('play');
@@ -183,6 +191,7 @@ export default function App() {
     async (sessionId: string) => {
       setErrorMsg('');
       setLastArcadeReq(null);
+      setActiveLeagueId(null);
       setShowHelpers(false);
       setShowCoachDrawer(false);
       setView('play');
@@ -216,6 +225,29 @@ export default function App() {
     setView('parlor');
   }, [gameState?.k_session_info?.session_id, activeKSessionId]);
 
+  const handleStartLeagueRound = useCallback(
+    async (leagueId: string) => {
+      setErrorMsg('');
+      setLastArcadeReq(null);
+      setActiveKSessionId(null);
+      setActiveLeagueId(leagueId);
+      setShowHelpers(false);
+      setShowCoachDrawer(false);
+      setView('play');
+      setGameState(null);
+      try {
+        const res = await api.startLeagueRound(leagueId);
+        setGameState(res.state);
+        setPeekedAdvice(null);
+        connectGameWs(res.game_id);
+      } catch (e) {
+        setErrorMsg(`启动职业联赛轮次失败：${e instanceof Error ? e.message : String(e)}`);
+        setView('league');
+      }
+    },
+    [connectGameWs],
+  );
+
   const handleResumeMatch = useCallback(async () => {
     setErrorMsg('');
     try {
@@ -223,6 +255,7 @@ export default function App() {
       const useCoach = res.state.coach_mode !== 'off';
       setLastArcadeReq(null);
       setActiveKSessionId(null);
+      setActiveLeagueId(null);
       setShowHelpers(useCoach);
       setShowCoachDrawer(useCoach);
       setGameState(res.state);
@@ -255,11 +288,14 @@ export default function App() {
   };
 
   const handleBackToLobby = () => {
+    const wasLeague = Boolean(gameState?.league_info || activeLeagueId);
     const wasParlor = Boolean(gameState?.k_session_info || activeKSessionId);
     const wasArcade = Boolean(gameState?.arcade_info || lastArcadeReq);
     wsRef.current?.close();
     wsRef.current = null;
-    if (wasParlor) {
+    if (wasLeague) {
+      setView('league');
+    } else if (wasParlor) {
       setView('parlor');
     } else if (wasArcade) {
       setView('arcade');
@@ -372,6 +408,7 @@ export default function App() {
       setShowCoachDrawer(true);
       setLastArcadeReq(null);
       setActiveKSessionId(null);
+      setActiveLeagueId(null);
       setGameState(res.state);
       setPeekedAdvice(null);
       setView('play');
@@ -407,13 +444,20 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                {gameState?.k_session_info
-                  ? '返回雀庄'
-                  : gameState?.arcade_info
-                    ? '返回体验馆'
-                    : '返回大厅'}
+                {gameState?.league_info
+                  ? '返回职业联赛'
+                  : gameState?.k_session_info
+                    ? '返回雀庄'
+                    : gameState?.arcade_info
+                      ? '返回体验馆'
+                      : '返回大厅'}
               </button>
-              {gameState?.k_session_info ? (
+              {gameState?.league_info ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[11px] font-bold">
+                  <Trophy className="w-3 h-3 text-amber-300" />
+                  职业联赛 · 第 {gameState.league_info.round_number} 轮 · {gameState.league_info.rule_short}
+                </span>
+              ) : gameState?.k_session_info ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/50 text-[11px] font-bold">
                   <Coins className="w-3 h-3 text-amber-300" />
                   模拟打K · 第 {gameState.k_session_info.current_hanchan_index}/
@@ -431,10 +475,22 @@ export default function App() {
               ) : (
                 <span className="text-stone-400">
                   {gameState?.mode === '4p-red-half'
-                    ? '四麻半庄 · 赤'
+                    ? '四麻半庄'
                     : gameState?.mode === '4p-red-single'
-                      ? '四麻一局 · 赤'
-                      : '四麻东风 · 赤'}
+                      ? '四麻一局'
+                      : '四麻东风'}
+                  {' · '}
+                  {gameState?.rule_preset === 'saikouisen'
+                    ? '最高位战（无赤）'
+                    : gameState?.rule_preset === 'jpml_a'
+                      ? '联盟公式A（无赤/无一发/无里）'
+                      : gameState?.rule_preset === 'parlor_official'
+                        ? '全国雀庄公式'
+                        : gameState?.rule_preset === 'mleague'
+                          ? 'M-League'
+                          : gameState?.rule_preset === 'majsoul'
+                            ? '雀魂规则'
+                            : '天凤·赤'}
                 </span>
               )}
               {gameState && gameState.human_seat < 0 && (
@@ -518,7 +574,7 @@ export default function App() {
                   复盘
                 </button>
               )}
-              {!gameState?.k_session_info && (
+              {!gameState?.k_session_info && !gameState?.league_info && (
                 <button
                   type="button"
                   onClick={handleRematch}
@@ -556,6 +612,18 @@ export default function App() {
                 >
                   <Home className="w-3.5 h-3.5" />
                   对局大厅
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('league')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
+                    view === 'league'
+                      ? 'bg-gradient-to-r from-amber-500 to-emerald-500 text-stone-950 font-extrabold shadow'
+                      : 'text-amber-200 hover:text-amber-100'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  职业联赛
                 </button>
                 <button
                   type="button"
@@ -665,9 +733,14 @@ export default function App() {
           onResumeMatch={handleResumeMatch}
           onOpenReview={openReview}
           onOpenModels={() => setShowModels(true)}
+          onOpenLeague={() => setView('league')}
           onOpenArcade={() => setView('arcade')}
           onOpenParlor={() => setView('parlor')}
         />
+      )}
+
+      {view === 'league' && (
+        <LeaguePage onStartRound={handleStartLeagueRound} onOpenReview={openReview} />
       )}
 
       {view === 'arcade' && <YakuArcadePage onStartScenario={handleStartArcade} />}
@@ -694,11 +767,14 @@ export default function App() {
                 perspectiveSeat={gameState.human_seat >= 0 ? gameState.human_seat : 0}
                 players={gameState.players}
                 modeLabel={
-                  gameState.mode === '4p-red-half'
-                    ? '半庄·赤'
+                  (gameState.mode === '4p-red-half'
+                    ? '半庄'
                     : gameState.mode === '4p-red-single'
-                      ? '一局·赤'
-                      : '东风·赤'
+                      ? '一局'
+                      : '东风') +
+                  (gameState.rule_preset === 'saikouisen' || gameState.rule_preset === 'jpml_a'
+                    ? '·无赤'
+                    : '·赤')
                 }
                 status={gameState.status}
                 legalActions={gameState.legal_actions}
@@ -717,6 +793,7 @@ export default function App() {
                 scoreQuizEnabled={gameState.arcade_info ? arcadeScoreQuiz : scoreQuizEnabled}
                 arcadeInfo={gameState.arcade_info}
                 kSessionInfo={gameState.k_session_info}
+                leagueInfo={gameState.league_info}
                 onAction={handleAction}
                 onNextRound={handleNextRound}
                 onToggle={handleToggle}
@@ -727,6 +804,10 @@ export default function App() {
                   if (sid) handleContinueKSession(sid);
                 }}
                 onFinishKSession={handleFinishKSession}
+                onNextLeagueRound={() => {
+                  const lid = gameState.league_info?.league_id || activeLeagueId;
+                  if (lid) handleStartLeagueRound(lid);
+                }}
                 onOpenReview={openReview}
               />
             ) : (

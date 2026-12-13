@@ -29,6 +29,7 @@ from backend.external_sync import (
 )
 from backend.game_manager import GameManager, mask_event_for_player
 from backend.k_session import KRulesConfig, k_session_store
+from backend.league import LeagueCreateConfig, league_store
 from backend.llm_client import (
     MATCH_SUMMARY_SYSTEM_PROMPT,
     fetch_llm_models,
@@ -1130,6 +1131,75 @@ async def delete_k_session_history(session_id: str) -> dict[str, Any]:
     if not ok:
         raise HTTPException(status_code=404, detail="未找到该打K历史记录")
     return {"ok": True, "session_id": session_id}
+
+
+# --- Pro Mahjong League (雀道职业个人联赛) ---
+
+@app.get("/api/league/state")
+async def get_league_state() -> dict[str, Any]:
+    return league_store.get_overview_payload()
+
+
+@app.post("/api/league/create")
+async def create_league(cfg: LeagueCreateConfig) -> dict[str, Any]:
+    try:
+        league = league_store.create_league(cfg)
+        return {"league": league}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"创建职业联赛失败: {e}")
+
+
+@app.post("/api/league/{league_id}/start-round")
+async def start_league_round(league_id: str) -> dict[str, Any]:
+    try:
+        league, sess = await game_manager.start_league_round(league_id)
+        return {
+            "league": league,
+            "game_id": sess.game_id,
+            "state": sess.get_state().model_dump(),
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"开启联赛对局失败: {e}")
+
+
+@app.get("/api/league/{league_id}/round-status/{round_number}")
+async def get_league_round_status(league_id: str, round_number: int) -> dict[str, Any]:
+    league_store.ensure_background_npc_tables(league_id, round_number)
+    info = league_store.build_table_league_info(league_id, round_number)
+    if info is None:
+        raise HTTPException(status_code=404, detail="未找到该联赛轮次")
+    return {"league_info": info}
+
+
+@app.post("/api/league/{league_id}/sim-finals-round/{round_number}")
+async def sim_league_finals_round(league_id: str, round_number: int) -> dict[str, Any]:
+    try:
+        league = await league_store.simulate_ai_only_finals_round(league_id, round_number)
+        return {"league": league}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"演算决定战失败: {e}")
+
+
+@app.post("/api/league/{league_id}/finish")
+async def finish_league_early(league_id: str) -> dict[str, Any]:
+    if not league_store.active or league_store.active["league_id"] != league_id:
+        raise HTTPException(status_code=404, detail="未找到进行中的联赛")
+    archived = league_store.abandon_or_archive_active()
+    return {"league": archived}
+
+
+@app.delete("/api/league/history/{league_id}")
+async def delete_league_history(league_id: str) -> dict[str, Any]:
+    ok = league_store.delete_history(league_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该历史联赛")
+    return {"ok": True, "league_id": league_id}
 
 
 # Serve built React app in production mode

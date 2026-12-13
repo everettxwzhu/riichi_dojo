@@ -1,10 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Brain, CheckCircle2, Coins, Cpu, Eye, History, Play, RotateCw, Shield, Sparkles, Swords, Trash2 } from 'lucide-react';
+import {
+  Brain,
+  CheckCircle2,
+  Coins,
+  Cpu,
+  Eye,
+  History,
+  Play,
+  RotateCw,
+  Shield,
+  Sparkles,
+  Swords,
+  Trash2,
+  Trophy,
+} from 'lucide-react';
 import { api } from '../api';
 import {
   CODENAME_STYLE_OPTIONS,
   type EngineInfo,
   type GameConfig,
+  type LeagueRuleId,
   type ReplayMeta,
   type ResumableGameInfo,
 } from '../types';
@@ -22,6 +37,7 @@ interface LobbyPageProps {
   onResumeMatch: () => Promise<void> | void;
   onOpenReview: (replayId?: string) => void;
   onOpenModels: () => void;
+  onOpenLeague: () => void;
   onOpenArcade: () => void;
   onOpenParlor: () => void;
 }
@@ -34,6 +50,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   onResumeMatch,
   onOpenReview,
   onOpenModels,
+  onOpenLeague,
   onOpenArcade,
   onOpenParlor,
 }) => {
@@ -47,7 +64,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
   const [playMode, setPlayMode] = useState<PlayMode>('pure');
   const [ruleMode, setRuleMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-half');
-  const [rulePreset, setRulePreset] = useState<'tenhou' | 'mleague' | 'majsoul'>('tenhou');
+  const [rulePreset, setRulePreset] = useState<LeagueRuleId>('tenhou');
   const [randomFirstDealer, setRandomFirstDealer] = useState<boolean>(true);
   const [seatEngines, setSeatEngines] = useState<string[]>([
     mortalId,
@@ -187,6 +204,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2 text-xs flex-wrap">
+            <button
+              type="button"
+              onClick={onOpenLeague}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-gradient-to-r from-amber-500/30 to-emerald-500/20 hover:from-amber-500/40 hover:to-emerald-500/30 border border-amber-400/65 text-amber-100 font-black cursor-pointer shadow"
+            >
+              <Trophy className="w-4 h-4 text-amber-300" />
+              职业联赛
+            </button>
             <button
               type="button"
               onClick={onOpenArcade}
@@ -338,7 +363,10 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             {/* Step 2: Match Format, Rule Preset, Random Dealer & AI Pace */}
             <div className="grid grid-cols-2 gap-4 pt-1 border-t border-white/10">
               <div>
-                <div className="text-xs font-semibold text-stone-400 mb-2">赛制（自研 Rust 规则引擎 · 赤宝牌）</div>
+                <div className="text-xs font-semibold text-stone-400 mb-2">
+                  赛制（自研 Rust 规则引擎 ·{' '}
+                  {rulePreset === 'saikouisen' || rulePreset === 'jpml_a' ? '无赤宝' : '赤宝牌'}）
+                </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
@@ -364,20 +392,23 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               </div>
 
               <div>
-                <div className="text-xs font-semibold text-stone-400 mb-2">规则流派</div>
+                <div className="text-xs font-semibold text-stone-400 mb-2">规则流派（6 大官方规则）</div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       ['tenhou', '天凤标准'],
                       ['mleague', 'M-League'],
                       ['majsoul', '雀魂规则'],
+                      ['saikouisen', '最高位战'],
+                      ['jpml_a', '联盟公式A'],
+                      ['parlor_official', '全国雀庄公式'],
                     ] as const
                   ).map(([val, label]) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() => setRulePreset(val)}
-                      className={`py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      className={`py-1.5 px-1 rounded-lg text-[11px] font-semibold border cursor-pointer truncate ${
                         rulePreset === val
                           ? 'bg-amber-600/85 border-amber-400 text-white'
                           : 'bg-black/30 border-white/10 text-stone-300 hover:bg-white/5'

@@ -235,6 +235,7 @@ export interface TableState {
   tenhou_toggles: TenhouToggles;
   arcade_info?: ArcadeInfo | null;
   k_session_info?: TableKSessionInfo | null;
+  league_info?: TableLeagueInfo | null;
 }
 
 export interface CodenameStyleOption {
@@ -256,7 +257,7 @@ export const CODENAME_STYLE_OPTIONS: CodenameStyleOption[] = [
 
 export interface GameConfig {
   mode: '4p-red-east' | '4p-red-half' | '4p-red-single';
-  rule_preset?: 'tenhou' | 'mleague' | 'majsoul';
+  rule_preset?: 'tenhou' | 'mleague' | 'majsoul' | 'saikouisen' | 'jpml_a' | 'parlor_official';
   random_first_dealer?: boolean;
   human_seat: number;
   seat_engines: string[];
@@ -864,7 +865,7 @@ export interface KRulesConfig {
   top_fee: number;
   total_hanchans: number;
   mode: '4p-red-half' | '4p-red-east';
-  rule_preset: 'tenhou' | 'majsoul' | 'mleague';
+  rule_preset: 'tenhou' | 'majsoul' | 'mleague' | 'saikouisen' | 'jpml_a' | 'parlor_official';
   seat_engines?: string[];
   first_dealer_mode?: 'random' | 'rotate' | 'fixed_east';
   random_first_dealer?: boolean;
@@ -981,4 +982,194 @@ export interface KSessionOverviewResponse {
     total_shugi_money: number;
     total_fees: number;
   };
+}
+
+export type LeagueRuleId =
+  | 'mleague'
+  | 'saikouisen'
+  | 'jpml_a'
+  | 'parlor_official'
+  | 'tenhou'
+  | 'majsoul';
+
+export interface LeagueRulesetMeta {
+  id: LeagueRuleId;
+  name: string;
+  short: string;
+  start_score: number;
+  return_score: number;
+  akadora: boolean;
+  ippatsu: boolean;
+  uradora: boolean;
+  kiriage_mangan: boolean;
+  tobi: boolean;
+  head_bump: boolean;
+  uma_type: 'fixed' | 'jpml_float';
+  uma: number[];
+  uma_label: string;
+  summary: string;
+  tags: string[];
+}
+
+export interface LeagueModelOption {
+  engine_id: string;
+  family: 'mortal' | 'akochan';
+  name: string;
+  style_tag: string;
+  description: string;
+}
+
+export interface LeagueRosterPlayer {
+  player_id: string;
+  name: string;
+  is_human: boolean;
+  engine_id: string;
+  engine_label: string;
+  style_tag: string;
+}
+
+export interface LeagueStandingRow {
+  player_id: string;
+  name: string;
+  is_human: boolean;
+  engine_id: string;
+  engine_label: string;
+  style_tag: string;
+  rank: number;
+  prev_rank: number;
+  rank_delta: number;
+  games: number;
+  total_pt: number;
+  last_pt: number;
+  ranks_count: number[];
+  avg_rank: number;
+  max_score: number;
+  pt_history: number[];
+  in_finals?: boolean;
+}
+
+export interface LeagueTableResult {
+  player_ids: string[];
+  names: string[];
+  engine_labels: string[];
+  scores: number[];
+  ranks: number[];
+  pts: number[];
+  steps?: number;
+}
+
+export interface LeagueRoundRecord {
+  round_number: number;
+  phase: 'regular' | 'finals';
+  status: 'pending' | 'playing' | 'settling' | 'done';
+  human_table: {
+    table_index: number;
+    player_ids: string[];
+    status: string;
+    result: LeagueTableResult | null;
+    replay_id?: string;
+  };
+  npc_tables: {
+    table_index: number;
+    player_ids: string[];
+    status: 'pending' | 'running' | 'done' | 'error';
+    progress: string;
+    result: LeagueTableResult | null;
+  }[];
+  standings_after:
+    | {
+        player_id: string;
+        name: string;
+        rank: number;
+        rank_delta: number;
+        total_pt: number;
+        last_pt: number;
+      }[]
+    | null;
+}
+
+export interface LeagueRecord {
+  league_id: string;
+  title: string;
+  created_at: string;
+  finished_at: string;
+  status: 'regular' | 'finals' | 'finished';
+  phase_label: string;
+  config: {
+    title: string;
+    human_name: string;
+    rule_preset: LeagueRuleId;
+    mode: '4p-red-half' | '4p-red-east';
+    num_players: 8 | 12 | 16;
+    regular_rounds: number;
+    has_finals: boolean;
+    finals_rounds: number;
+    finals_halve_pts: boolean;
+    save_replays: boolean;
+    ai_delay_ms: number;
+  };
+  rule_spec: LeagueRulesetMeta;
+  roster: LeagueRosterPlayer[];
+  current_round: number;
+  completed_rounds: number;
+  total_regular_rounds: number;
+  current_game_id: string | null;
+  rounds: LeagueRoundRecord[];
+  standings: LeagueStandingRow[];
+  champion: {
+    player_id: string;
+    name: string;
+    engine_label: string;
+    total_pt: number;
+    is_human: boolean;
+  } | null;
+}
+
+export interface TableLeagueInfo {
+  league_id: string;
+  title: string;
+  status: 'regular' | 'finals' | 'finished';
+  phase_label: string;
+  rule_preset: LeagueRuleId;
+  rule_name: string;
+  rule_short: string;
+  round_number: number;
+  round_phase: 'regular' | 'finals';
+  round_status: 'pending' | 'playing' | 'settling' | 'done';
+  total_rounds: number;
+  total_regular_rounds: number;
+  table_seats: {
+    player_id: string;
+    name: string;
+    is_human: boolean;
+    engine_label: string;
+    style_tag: string;
+    rank: number;
+    rank_delta: number;
+    total_pt: number;
+    last_pt: number;
+  }[];
+  human_table_result: LeagueTableResult | null;
+  npc_tables: {
+    table_index: number;
+    status: 'pending' | 'running' | 'done' | 'error';
+    progress: string;
+    result: LeagueTableResult | null;
+  }[];
+  all_npc_done: boolean;
+  top_standings: LeagueStandingRow[];
+  all_standings: LeagueStandingRow[];
+  human_standing: LeagueStandingRow | null;
+  champion: LeagueRecord['champion'];
+}
+
+export interface LeagueOverviewResponse {
+  rulesets: LeagueRulesetMeta[];
+  model_options: LeagueModelOption[];
+  mortal_personas: { key: string; name: string; tag: string; description: string }[];
+  default_roster_8: LeagueRosterPlayer[];
+  default_roster_12: LeagueRosterPlayer[];
+  default_roster_16: LeagueRosterPlayer[];
+  active_league: LeagueRecord | null;
+  history: LeagueRecord[];
 }

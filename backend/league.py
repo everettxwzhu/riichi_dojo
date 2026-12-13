@@ -1,0 +1,1041 @@
+"""Pro Mahjong League Engine (雀道职业联赛).
+
+Supports:
+- 6 selectable rulesets (M-League, 最高位战, 日本职业麻将联盟·公式规则/凤凰战, 全国雀庄公式战, 天凤, 雀魂)
+- 100% real neural/search AI model opponents (Mortal weights x Q-value/temperature personas + Akochan custom tactics)
+- Named pro players, balanced round-robin table draws (卓组), real-model background NPC table simulation,
+  live pt standings (滚榜) with tie-splitting & JPML floating Uma (沈浮马), and optional Top-4 Finals (决定战).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+import riichi_engine
+from pydantic import BaseModel, Field
+from riichi_engine import ActionType, RuleConfig
+
+from backend.engines.akochan_engine import AKOCHAN_PRESETS, probe_akochan
+from backend.engines.mortal_engine import MORTAL_PERSONAS, discover_mortal_models, probe_mortal, split_mortal_engine_id
+from backend.engines.registry import create_seat_engine, get_engine_display_name
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+LEAGUES_PATH = PROJECT_ROOT / "data" / "leagues.json"
+
+LeagueRuleId = Literal[
+    "mleague",
+    "saikouisen",
+    "jpml_a",
+    "parlor_official",
+    "tenhou",
+    "majsoul",
+]
+
+# ---------------------------------------------------------------------------
+# 6 Official League Rulesets (RuleConfig + pt/Uma Settlement Specification)
+# ---------------------------------------------------------------------------
+
+LEAGUE_RULESETS: dict[str, dict[str, Any]] = {
+    "mleague": {
+        "id": "mleague",
+        "name": "M-League 规则",
+        "short": "M-League",
+        "start_score": 25000,
+        "return_score": 30000,
+        "akadora": True,
+        "ippatsu": True,
+        "uradora": True,
+        "kiriage_mangan": True,
+        "tobi": False,
+        "head_bump": True,
+        "uma_type": "fixed",
+        "uma": [30.0, 10.0, -10.0, -30.0],  # +20 oka -> +50/+10/-10/-30
+        "uma_label": "10-30（含返点 +50/+10/-10/-30）",
+        "summary": "25,000起/30,000返 · 有赤宝 · 切上满贯 · 无击飞 · 头跳 · 10-30马点",
+        "tags": ["有赤宝", "切上满贯", "头跳", "无击飞"],
+    },
+    "saikouisen": {
+        "id": "saikouisen",
+        "name": "最高位战规则",
+        "short": "最高位战",
+        "start_score": 30000,
+        "return_score": 30000,
+        "akadora": False,
+        "ippatsu": True,
+        "uradora": True,
+        "kiriage_mangan": True,
+        "tobi": False,
+        "head_bump": False,
+        "uma_type": "fixed",
+        "uma": [30.0, 10.0, -10.0, -30.0],
+        "uma_label": "10-30（+30/+10/-10/-30）",
+        "summary": "30,000起/30,000返 · 无赤宝 · 有一发里宝 · 切上满贯 · 无击飞 · 10-30马点",
+        "tags": ["无赤宝", "切上满贯", "有一发里宝", "无击飞"],
+    },
+    "jpml_a": {
+        "id": "jpml_a",
+        "name": "日本职业麻将联盟 · 公式规则（凤凰战）",
+        "short": "联盟公式A",
+        "start_score": 30000,
+        "return_score": 30000,
+        "akadora": False,
+        "ippatsu": False,
+        "uradora": False,
+        "kiriage_mangan": False,
+        "tobi": False,
+        "head_bump": True,
+        "uma_type": "jpml_float",
+        "uma": [12.0, -1.0, -3.0, -8.0],  # Representative (actual uses 沈浮马)
+        "uma_label": "沈浮马（1浮+12/-1/-3/-8 · 2浮+8/+4/-4/-8 · 3浮+8/+3/+1/-12）",
+        "summary": "30,000起/30,000返 · 无赤/无一发/无里宝 · 头跳 · 经典沈浮马点",
+        "tags": ["无赤宝", "无一发无里宝", "沈浮马点", "头跳"],
+    },
+    "parlor_official": {
+        "id": "parlor_official",
+        "name": "全国雀庄公式战规则（全雀公）",
+        "short": "全国雀庄公式",
+        "start_score": 25000,
+        "return_score": 30000,
+        "akadora": True,
+        "ippatsu": True,
+        "uradora": True,
+        "kiriage_mangan": False,
+        "tobi": True,
+        "head_bump": False,
+        "uma_type": "fixed",
+        "uma": [30.0, 10.0, -10.0, -30.0],
+        "uma_label": "10-30（含返点 +50/+10/-10/-30）",
+        "summary": "25,000起/30,000返 · 3赤宝 · 有一发里宝 · 有击飞 · 10-30马点",
+        "tags": ["3赤宝", "有击飞", "无西入", "10-30马点"],
+    },
+    "tenhou": {
+        "id": "tenhou",
+        "name": "天凤标准规则",
+        "short": "天凤标准",
+        "start_score": 25000,
+        "return_score": 30000,
+        "akadora": True,
+        "ippatsu": True,
+        "uradora": True,
+        "kiriage_mangan": False,
+        "tobi": True,
+        "head_bump": False,
+        "uma_type": "fixed",
+        "uma": [20.0, 10.0, -10.0, -20.0],
+        "uma_label": "10-20（含返点 +40/+10/-10/-20）",
+        "summary": "25,000起/30,000返 · 3赤宝 · 有击飞 · 有西入 · 10-20马点",
+        "tags": ["3赤宝", "有击飞", "有西入", "10-20马点"],
+    },
+    "majsoul": {
+        "id": "majsoul",
+        "name": "雀魂现代规则",
+        "short": "雀魂规则",
+        "start_score": 25000,
+        "return_score": 30000,
+        "akadora": True,
+        "ippatsu": True,
+        "uradora": True,
+        "kiriage_mangan": False,
+        "tobi": True,
+        "head_bump": False,
+        "uma_type": "fixed",
+        "uma": [20.0, 10.0, -10.0, -20.0],
+        "uma_label": "10-20（含返点 +40/+10/-10/-20）",
+        "summary": "25,000起/30,000返 · 3赤宝 · 支持双倍役满 · 有击飞 · 10-20马点",
+        "tags": ["3赤宝", "双倍役满", "有击飞", "10-20马点"],
+    },
+}
+
+
+def build_rust_rule_for_preset(rule_preset: str, mode: str) -> RuleConfig:
+    if rule_preset == "mleague":
+        return RuleConfig.mleague(mode)
+    if rule_preset == "majsoul":
+        return RuleConfig.majsoul(mode)
+    if rule_preset == "saikouisen":
+        return RuleConfig.saikouisen(mode)
+    if rule_preset == "jpml_a":
+        return RuleConfig.jpml_a(mode)
+    if rule_preset == "parlor_official":
+        return RuleConfig.parlor_official(mode)
+    return RuleConfig.tenhou(mode)
+
+
+def compute_league_table_pts(
+    scores: list[int],
+    ranks: list[int],
+    rule_preset: str,
+) -> list[float]:
+    """Compute official league pt (to 0.1 precision) with authentic tie-splitting & JPML 沈浮马."""
+    spec = LEAGUE_RULESETS.get(rule_preset) or LEAGUE_RULESETS["mleague"]
+    start_score = int(spec["start_score"])
+    return_score = int(spec["return_score"])
+    oka_total = (return_score - start_score) * 4 / 1000.0
+
+    # Order seats by final score descending (tie-broken by engine rank ascending)
+    order = sorted(range(4), key=lambda s: (-scores[s], ranks[s]))
+
+    # Determine slot-level bonus (Oka + Uma) for positions 0..3
+    if spec["uma_type"] == "jpml_float":
+        float_cnt = sum(1 for sc in scores if sc >= return_score)
+        if float_cnt == 1:
+            slot_bonus = [12.0, -1.0, -3.0, -8.0]
+        elif float_cnt == 2:
+            slot_bonus = [8.0, 4.0, -4.0, -8.0]
+        elif float_cnt == 3:
+            slot_bonus = [8.0, 3.0, 1.0, -12.0]
+        else:
+            slot_bonus = [0.0, 0.0, 0.0, 0.0]
+    else:
+        uma = list(spec["uma"])
+        slot_bonus = [uma[0] + oka_total, uma[1], uma[2], uma[3]]
+
+    # Split bonuses equally across exact score ties!
+    seat_bonus = [0.0, 0.0, 0.0, 0.0]
+    i = 0
+    while i < 4:
+        j = i + 1
+        while j < 4 and scores[order[j]] == scores[order[i]]:
+            j += 1
+        shared = sum(slot_bonus[i:j]) / float(j - i)
+        for k in range(i, j):
+            seat_bonus[order[k]] = shared
+        i = j
+
+    pts = [
+        round(((scores[s] - return_score) / 1000.0) + seat_bonus[s], 1)
+        for s in range(4)
+    ]
+    # Keep exact zero-sum to 0.1 pt (assign any 0.1 floating rounding residual to rank 1)
+    residual = round(-sum(pts), 1)
+    if abs(residual) > 0.0 and abs(residual) <= 0.3:
+        pts[order[0]] = round(pts[order[0]] + residual, 1)
+    return pts
+
+
+# ---------------------------------------------------------------------------
+# Curated Named Pro Roster (100% Real Models: Mortal Personas + Akochan Tactics)
+# ---------------------------------------------------------------------------
+
+PRO_NPC_TEMPLATES: list[dict[str, str]] = [
+    {"id": "npc_01", "name": "白川 凛", "style_tag": "王道均衡", "engine_id": "mortal_v4_582k"},
+    {"id": "npc_02", "name": "黑羽 拓真", "style_tag": "鸣牌速攻", "engine_id": "mortal_v4_582k@speed_call"},
+    {"id": "npc_03", "name": "藤原 凌", "style_tag": "门清重炮", "engine_id": "mortal_v4_298k@menzen_cannon"},
+    {"id": "npc_04", "name": "赤坂 焰", "style_tag": "乱战激进", "engine_id": "mortal@chaos_aggro"},
+    {"id": "npc_05", "name": "神谷 静", "style_tag": "铁壁避四", "engine_id": "mortal_v3_tenhou@iron_defense"},
+    {"id": "npc_06", "name": "水无月 朔", "style_tag": "默听暗杀", "engine_id": "mortal_v4_298k@dama_sniper"},
+    {"id": "npc_07", "name": "橘 宗一郎", "style_tag": "最高位10-30", "engine_id": "akochan_saikouisen"},
+    {"id": "npc_08", "name": "九条 玲奈", "style_tag": "雀魂玉间", "engine_id": "akochan_majsoul"},
+    {"id": "npc_09", "name": "风间 迅", "style_tag": "副露快攻", "engine_id": "akochan_furo_speed"},
+    {"id": "npc_10", "name": "石田 磐", "style_tag": "铁壁低铳", "engine_id": "akochan_iron_wall"},
+    {"id": "npc_11", "name": "真田 豪", "style_tag": "门清重炮", "engine_id": "akochan_menzen_cannon"},
+    {"id": "npc_12", "name": "星野 遥", "style_tag": "均衡强训", "engine_id": "mortal"},
+    {"id": "npc_13", "name": "佐佐木 彻", "style_tag": "争一激进", "engine_id": "akochan_top"},
+    {"id": "npc_14", "name": "望月 汐", "style_tag": "速攻奇袭", "engine_id": "mortal_v3_tenhou@speed_call"},
+    {"id": "npc_15", "name": "桐生 健太", "style_tag": "天凤避四", "engine_id": "akochan"},
+]
+
+
+def list_league_model_options() -> list[dict[str, Any]]:
+    """List ALL available real model + persona combinations selectable for League NPCs (no heuristic bots)."""
+    options: list[dict[str, Any]] = []
+    mortal_models = [m for m in discover_mortal_models() if m["available"]]
+    for m in mortal_models:
+        base_id = m["engine_id"]
+        base_short = m["name"].split("（")[0]
+        for p_key, p_cfg in MORTAL_PERSONAS.items():
+            eid = base_id if p_key == "balanced" else f"{base_id}@{p_key}"
+            options.append({
+                "engine_id": eid,
+                "family": "mortal",
+                "name": f"{base_short} · {p_cfg['name']}",
+                "style_tag": p_cfg["tag"],
+                "description": f"{m['name']} + {p_cfg['description']}",
+            })
+
+    ako_ok, _ = probe_akochan()
+    if ako_ok:
+        for pid, preset in AKOCHAN_PRESETS.items():
+            options.append({
+                "engine_id": pid,
+                "family": "akochan",
+                "name": preset["name"],
+                "style_tag": preset.get("tag", "Akochan"),
+                "description": preset["description"],
+            })
+    return options
+
+
+def _resolve_valid_model_id(preferred: str, available_ids: list[str]) -> str:
+    if preferred in available_ids:
+        return preferred
+    # If preferred is a mortal persona whose base isn't installed, keep persona on first installed mortal!
+    if preferred.startswith("mortal"):
+        _, persona = split_mortal_engine_id(preferred)
+        first_mortal = next((eid for eid in available_ids if eid.startswith("mortal") and "@" not in eid), None)
+        if first_mortal:
+            cand = first_mortal if (not persona or persona == "balanced") else f"{first_mortal}@{persona}"
+            if cand in available_ids:
+                return cand
+            return first_mortal
+    if preferred.startswith("akochan"):
+        first_ako = next((eid for eid in available_ids if eid.startswith("akochan")), None)
+        if first_ako:
+            return first_ako
+    return available_ids[0] if available_ids else "mortal"
+
+
+def build_default_roster(num_players: int, human_name: str = "你") -> list[dict[str, Any]]:
+    avail_opts = list_league_model_options()
+    avail_ids = [o["engine_id"] for o in avail_opts]
+    opt_by_id = {o["engine_id"]: o for o in avail_opts}
+
+    roster: list[dict[str, Any]] = [
+        {
+            "player_id": "human",
+            "name": (human_name or "你").strip() or "你",
+            "is_human": True,
+            "engine_id": "human",
+            "engine_label": "亲自出牌",
+            "style_tag": "参赛选手",
+        }
+    ]
+    need = max(3, min(15, num_players - 1))
+    for tpl in PRO_NPC_TEMPLATES[:need]:
+        eid = _resolve_valid_model_id(tpl["engine_id"], avail_ids)
+        opt = opt_by_id.get(eid)
+        roster.append({
+            "player_id": tpl["id"],
+            "name": tpl["name"],
+            "is_human": False,
+            "engine_id": eid,
+            "engine_label": opt["name"] if opt else get_engine_display_name(eid),
+            "style_tag": opt["style_tag"] if opt else tpl["style_tag"],
+        })
+    return roster
+
+
+# ---------------------------------------------------------------------------
+# Balanced Round-Robin Table Draw (卓组编排)
+# ---------------------------------------------------------------------------
+
+def generate_balanced_schedule(
+    player_ids: list[str],
+    num_rounds: int,
+    seed: str,
+) -> list[list[list[str]]]:
+    """Generate `num_rounds` balanced 4-player table draws minimizing repeat pairings."""
+    rng = random.Random(seed)
+    n = len(player_ids)
+    assert n % 4 == 0 and n >= 4, "League size must be a multiple of 4"
+    num_tables = n // 4
+
+    pair_counts: dict[tuple[str, str], int] = {}
+
+    def pair_key(a: str, b: str) -> tuple[str, str]:
+        return (a, b) if a < b else (b, a)
+
+    def draw_cost(tables: list[list[str]]) -> int:
+        cost = 0
+        for tbl in tables:
+            for i in range(4):
+                for j in range(i + 1, 4):
+                    c = pair_counts.get(pair_key(tbl[i], tbl[j]), 0)
+                    cost += c * c * 10 + c
+        return cost
+
+    schedule: list[list[list[str]]] = []
+    for _ in range(num_rounds):
+        best_tables: Optional[list[list[str]]] = None
+        best_cost = 10**9
+        for _attempt in range(80):
+            shuffled = list(player_ids)
+            rng.shuffle(shuffled)
+            tables = [shuffled[t * 4 : (t + 1) * 4] for t in range(num_tables)]
+            c = draw_cost(tables)
+            if c < best_cost:
+                best_cost = c
+                best_tables = tables
+                if c == 0:
+                    break
+        assert best_tables is not None
+        # Put human's table first (table index 0) and randomize seating order inside each table
+        human_t_idx = next((ti for ti, tbl in enumerate(best_tables) if "human" in tbl), 0)
+        if human_t_idx != 0:
+            best_tables[0], best_tables[human_t_idx] = best_tables[human_t_idx], best_tables[0]
+        # Inside human's table, put human at seat 0 (bottom view); dealer still rolls randomly!
+        if "human" in best_tables[0]:
+            others = [p for p in best_tables[0] if p != "human"]
+            rng.shuffle(others)
+            best_tables[0] = ["human"] + others
+        for tbl in best_tables:
+            for i in range(4):
+                for j in range(i + 1, 4):
+                    pk = pair_key(tbl[i], tbl[j])
+                    pair_counts[pk] = pair_counts.get(pk, 0) + 1
+        schedule.append(best_tables)
+
+    return schedule
+
+
+# ---------------------------------------------------------------------------
+# Real-Model Background NPC Table Runner
+# ---------------------------------------------------------------------------
+
+async def simulate_real_model_npc_table(
+    *,
+    table_player_ids: list[str],
+    roster_by_id: dict[str, dict[str, Any]],
+    rule_preset: str,
+    mode: str,
+    seed: str,
+    on_progress: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Play a COMPLETE Hanchan / East match with 4 REAL AI models (Mortal / PersonaMortal / Akochan)."""
+    from backend.game_manager import _match_mjai_to_legal, mask_event_for_player
+
+    rule = build_rust_rule_for_preset(rule_preset, mode)
+    akadora = bool(rule.akadora)
+    env = riichi_engine.RiichiEnv(
+        game_mode=mode,
+        seed=seed,
+        rule=rule,
+        random_first_dealer=True,
+    )
+    obs_dict = env.reset()
+
+    ai_mode = "4p-red-half" if mode == "4p-red-half" else "4p-red-east"
+    seat_engines = []
+    for seat, pid in enumerate(table_player_ids):
+        eid = roster_by_id[pid]["engine_id"]
+        try:
+            eng = create_seat_engine(eid, player_id=seat, game_mode=ai_mode, akadora=akadora, fast_base=True)
+        except Exception:
+            # Fallback to default installed mortal if a specific model fails
+            eng = create_seat_engine("mortal", player_id=seat, game_mode=ai_mode, akadora=akadora, fast_base=True)
+        seat_engines.append(eng)
+
+    cursors = [0, 0, 0, 0]
+    full_log: list[dict[str, Any]] = []
+    env_cursor = 0
+    wind_zh = {0: "东", 1: "南", 2: "西", 3: "北"}
+    last_kyoku_reported = ""
+
+    try:
+        steps = 0
+        while not env.done() and steps < 6000:
+            raw_slice = json.loads(env.mjai_log_slice_json(env_cursor))
+            if raw_slice:
+                full_log.extend(raw_slice)
+                env_cursor += len(raw_slice)
+
+            if on_progress is not None:
+                k_lbl = f"{wind_zh.get(int(env.round_wind), '东')}{int(env.kyoku_idx) + 1}局"
+                if k_lbl != last_kyoku_reported:
+                    last_kyoku_reported = k_lbl
+                    on_progress(k_lbl)
+
+            acts: dict[int, Any] = {}
+            for seat, obs in obs_dict.items():
+                new_evs = [
+                    mask_event_for_player(ev, seat, strip_aka=(not akadora))
+                    for ev in full_log[cursors[seat] :]
+                ]
+                cursors[seat] = len(full_log)
+                dec = await seat_engines[seat].feed_events(new_evs, need_action=True, obs=obs)
+                mjai = dec.action_mjai if dec is not None else {"type": "none"}
+                acts[seat] = _match_mjai_to_legal(obs, mjai)
+
+            obs_dict = env.step(acts)
+            steps += 1
+            # Yield cleanly to event loop so the user's live table stays 100% lag-free
+            if steps % 6 == 0:
+                await asyncio.sleep(0)
+
+        scores = [int(x) for x in env.scores()]
+        ranks = [int(r) for r in env.ranks()]
+        pts = compute_league_table_pts(scores, ranks, rule_preset)
+        return {
+            "player_ids": list(table_player_ids),
+            "names": [roster_by_id[pid]["name"] for pid in table_player_ids],
+            "engine_labels": [roster_by_id[pid]["engine_label"] for pid in table_player_ids],
+            "scores": scores,
+            "ranks": ranks,
+            "pts": pts,
+            "steps": steps,
+        }
+    finally:
+        for eng in seat_engines:
+            try:
+                await eng.close()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Request Config & Persistent League Store (`data/leagues.json`)
+# ---------------------------------------------------------------------------
+
+class LeaguePlayerCustom(BaseModel):
+    player_id: Optional[str] = None
+    name: str
+    engine_id: str
+
+
+class LeagueCreateConfig(BaseModel):
+    title: str = "雀道职业个人联赛"
+    human_name: str = "你"
+    rule_preset: LeagueRuleId = "mleague"
+    mode: Literal["4p-red-half", "4p-red-east"] = "4p-red-half"
+    num_players: Literal[8, 12, 16] = 8
+    regular_rounds: int = 8  # Regular season rounds (1 Hanchan per round per player)
+    has_finals: bool = True  # Top 4 advance to 4-Hanchan Final (决定战)
+    finals_rounds: int = 4
+    finals_halve_pts: bool = True  # Halve regular-season pt entering Finals (M-League/Phoenix style)
+    save_replays: bool = True  # Save human's league matches to replay library for Mortal/LLM review
+    ai_delay_ms: int = 680
+    custom_npcs: Optional[list[LeaguePlayerCustom]] = None
+
+
+class LeagueStore:
+    """Manages active & archived Pro Leagues + background real-model NPC table tasks."""
+
+    def __init__(self) -> None:
+        self.active: Optional[dict[str, Any]] = None
+        self.history: list[dict[str, Any]] = []
+        self._bg_tasks: dict[tuple[str, int], asyncio.Task[Any]] = {}
+        self._npc_sem = asyncio.Semaphore(1)  # Serialize NPC tables cleanly so live table never lags
+        self._load()
+
+    def _load(self) -> None:
+        if not LEAGUES_PATH.exists():
+            return
+        try:
+            raw = json.loads(LEAGUES_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self.history = list(raw.get("history") or [])
+                act = raw.get("active")
+                if isinstance(act, dict) and act.get("status") != "finished":
+                    # Reset any interrupted runtime-only fields cleanly
+                    act["current_game_id"] = None
+                    for rnd in act.get("rounds") or []:
+                        for nt in rnd.get("npc_tables") or []:
+                            if nt.get("status") == "running":
+                                nt["status"] = "pending"
+                                nt["progress"] = ""
+                    self.active = act
+        except Exception:
+            self.history = []
+
+    def _save(self) -> None:
+        LEAGUES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"active": self.active, "history": self.history[:30]}
+        tmp = LEAGUES_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(LEAGUES_PATH)
+
+    def create_league(self, cfg: LeagueCreateConfig) -> dict[str, Any]:
+        # Archive any prior active league that has completed rounds
+        if self.active and self.active.get("completed_rounds", 0) > 0:
+            self.abandon_or_archive_active()
+
+        avail_opts = list_league_model_options()
+        avail_ids = [o["engine_id"] for o in avail_opts]
+        opt_by_id = {o["engine_id"]: o for o in avail_opts}
+
+        if cfg.custom_npcs and len(cfg.custom_npcs) >= cfg.num_players - 1:
+            roster: list[dict[str, Any]] = [
+                {
+                    "player_id": "human",
+                    "name": (cfg.human_name or "你").strip() or "你",
+                    "is_human": True,
+                    "engine_id": "human",
+                    "engine_label": "亲自出牌",
+                    "style_tag": "参赛选手",
+                }
+            ]
+            for idx, npc in enumerate(cfg.custom_npcs[: cfg.num_players - 1]):
+                eid = _resolve_valid_model_id(npc.engine_id, avail_ids)
+                opt = opt_by_id.get(eid)
+                roster.append({
+                    "player_id": npc.player_id or f"npc_{idx + 1:02d}",
+                    "name": npc.name.strip() or f"职业雀士{idx + 1}",
+                    "is_human": False,
+                    "engine_id": eid,
+                    "engine_label": opt["name"] if opt else get_engine_display_name(eid),
+                    "style_tag": opt["style_tag"] if opt else "职业模型",
+                })
+        else:
+            roster = build_default_roster(cfg.num_players, human_name=cfg.human_name)
+
+        league_id = f"lg-{uuid.uuid4().hex[:8]}"
+        player_ids = [p["player_id"] for p in roster]
+        reg_rounds = max(2, min(20, int(cfg.regular_rounds)))
+        schedule = generate_balanced_schedule(player_ids, reg_rounds, seed=f"{league_id}-sched")
+
+        rounds_data: list[dict[str, Any]] = []
+        for r_idx, tables in enumerate(schedule, start=1):
+            human_tbl = tables[0]
+            npc_tbls = [
+                {
+                    "table_index": ti + 1,
+                    "player_ids": tbl,
+                    "status": "pending",  # pending | running | done | error
+                    "progress": "",
+                    "result": None,
+                }
+                for ti, tbl in enumerate(tables[1:], start=1)
+            ]
+            rounds_data.append({
+                "round_number": r_idx,
+                "phase": "regular",
+                "status": "pending",  # pending | playing | settling | done
+                "human_table": {
+                    "table_index": 1,
+                    "player_ids": human_tbl,
+                    "status": "pending",
+                    "result": None,
+                    "replay_id": "",
+                },
+                "npc_tables": npc_tbls,
+                "standings_after": None,
+            })
+
+        standings: list[dict[str, Any]] = []
+        for idx, p in enumerate(roster, start=1):
+            standings.append({
+                "player_id": p["player_id"],
+                "name": p["name"],
+                "is_human": p["is_human"],
+                "engine_id": p["engine_id"],
+                "engine_label": p["engine_label"],
+                "style_tag": p["style_tag"],
+                "rank": idx,
+                "prev_rank": idx,
+                "rank_delta": 0,
+                "games": 0,
+                "total_pt": 0.0,
+                "last_pt": 0.0,
+                "ranks_count": [0, 0, 0, 0],
+                "avg_rank": 0.0,
+                "max_score": 0,
+                "pt_history": [0.0],
+                "in_finals": False,
+            })
+
+        rule_spec = LEAGUE_RULESETS[cfg.rule_preset]
+        league = {
+            "league_id": league_id,
+            "title": cfg.title.strip() or f"{rule_spec['short']} · 职业个人联赛",
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "finished_at": "",
+            "status": "regular",  # regular | finals | finished
+            "phase_label": "常规赛",
+            "config": cfg.model_dump(exclude={"custom_npcs"}),
+            "rule_spec": rule_spec,
+            "roster": roster,
+            "current_round": 1,
+            "completed_rounds": 0,
+            "total_regular_rounds": reg_rounds,
+            "current_game_id": None,
+            "rounds": rounds_data,
+            "standings": standings,
+            "champion": None,
+        }
+        self.active = league
+        self._save()
+        return league
+
+    def get_league(self, league_id: str) -> Optional[dict[str, Any]]:
+        if self.active and self.active["league_id"] == league_id:
+            return self.active
+        return next((h for h in self.history if h["league_id"] == league_id), None)
+
+    def get_current_round_obj(self, league: dict[str, Any]) -> Optional[dict[str, Any]]:
+        rnum = int(league.get("current_round", 1))
+        for r in league.get("rounds") or []:
+            if int(r["round_number"]) == rnum:
+                return r
+        return None
+
+    def ensure_background_npc_tables(self, league_id: str, round_number: int) -> None:
+        """Spawn real-model background simulation for all pending NPC tables in `(league_id, round_number)`."""
+        league = self.get_league(league_id)
+        if not league or league.get("status") == "finished":
+            return
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd:
+            return
+        need_any = any(nt["status"] in ("pending", "error") for nt in rnd.get("npc_tables") or [])
+        if not need_any:
+            return
+        key = (league_id, round_number)
+        existing = self._bg_tasks.get(key)
+        if existing is not None and not existing.done():
+            return
+
+        async def _worker() -> None:
+            roster_by_id = {p["player_id"]: p for p in league["roster"]}
+            rule_preset = league["config"]["rule_preset"]
+            mode = league["config"]["mode"]
+            for nt in rnd["npc_tables"]:
+                if nt["status"] == "done":
+                    continue
+                async with self._npc_sem:
+                    if not self.active or self.active["league_id"] != league_id:
+                        return
+                    nt["status"] = "running"
+                    nt["progress"] = "开局中"
+                    self._save()
+
+                    def _on_prog(lbl: str, _nt=nt) -> None:
+                        _nt["progress"] = lbl
+
+                    try:
+                        res = await simulate_real_model_npc_table(
+                            table_player_ids=list(nt["player_ids"]),
+                            roster_by_id=roster_by_id,
+                            rule_preset=rule_preset,
+                            mode=mode,
+                            seed=f"{league_id}-r{round_number}-t{nt['table_index']}-{uuid.uuid4().hex[:4]}",
+                            on_progress=_on_prog,
+                        )
+                        nt["result"] = res
+                        nt["status"] = "done"
+                        nt["progress"] = "已完赛"
+                    except Exception as exc:
+                        nt["status"] = "error"
+                        nt["progress"] = f"异常: {exc}"
+                    self._save()
+
+            # If human's table ALSO already finished while NPC tables were running -> commit standings now!
+            self._try_commit_round(league_id, round_number)
+
+        self._bg_tasks[key] = asyncio.create_task(_worker())
+
+    def record_human_table_result(
+        self,
+        league_id: str,
+        round_number: int,
+        *,
+        table_player_ids: list[str],
+        scores: list[int],
+        ranks: list[int],
+        replay_id: str = "",
+    ) -> Optional[dict[str, Any]]:
+        league = self.get_league(league_id)
+        if not league:
+            return None
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd:
+            return None
+
+        roster_by_id = {p["player_id"]: p for p in league["roster"]}
+        rule_preset = league["config"]["rule_preset"]
+        pts = compute_league_table_pts(scores, ranks, rule_preset)
+        res = {
+            "player_ids": list(table_player_ids),
+            "names": [roster_by_id[pid]["name"] for pid in table_player_ids],
+            "engine_labels": [roster_by_id[pid]["engine_label"] for pid in table_player_ids],
+            "scores": list(scores),
+            "ranks": list(ranks),
+            "pts": pts,
+        }
+        rnd["human_table"]["result"] = res
+        rnd["human_table"]["status"] = "done"
+        rnd["human_table"]["replay_id"] = replay_id
+        rnd["status"] = "settling"
+        league["current_game_id"] = None
+        self._save()
+
+        # Make sure background NPC tables are running (in case of server restart)
+        self.ensure_background_npc_tables(league_id, round_number)
+        self._try_commit_round(league_id, round_number)
+        return res
+
+    def _try_commit_round(self, league_id: str, round_number: int) -> bool:
+        """Commit round results into official standings once ALL tables in that round have finished."""
+        league = self.get_league(league_id)
+        if not league:
+            return False
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd or rnd["status"] == "done":
+            return False
+
+        # Check all tables finished (note: in Finals without human, human_table may be an AI table)
+        if rnd["human_table"]["status"] != "done":
+            return False
+        if any(nt["status"] != "done" for nt in rnd.get("npc_tables") or []):
+            return False
+
+        # Snapshot previous ranks
+        st_by_id = {row["player_id"]: row for row in league["standings"]}
+        for row in league["standings"]:
+            row["prev_rank"] = row["rank"]
+            row["last_pt"] = 0.0
+
+        all_results = [rnd["human_table"]["result"]] + [nt["result"] for nt in rnd["npc_tables"]]
+        for res in all_results:
+            if not res:
+                continue
+            for seat_i, pid in enumerate(res["player_ids"]):
+                row = st_by_id.get(pid)
+                if not row:
+                    continue
+                rk = int(res["ranks"][seat_i])
+                sc = int(res["scores"][seat_i])
+                pt = float(res["pts"][seat_i])
+                row["games"] = int(row["games"]) + 1
+                row["total_pt"] = round(float(row["total_pt"]) + pt, 1)
+                row["last_pt"] = pt
+                rc = list(row["ranks_count"])
+                rc[max(0, min(3, rk - 1))] += 1
+                row["ranks_count"] = rc
+                total_r = rc[0] * 1 + rc[1] * 2 + rc[2] * 3 + rc[3] * 4
+                row["avg_rank"] = round(total_r / max(1, row["games"]), 2)
+                if sc > int(row["max_score"]):
+                    row["max_score"] = sc
+                row["pt_history"].append(row["total_pt"])
+
+        # For non-finalists during Finals phase, append unchanged pt so history lengths stay aligned
+        if rnd["phase"] == "finals":
+            played_set = set(rnd["human_table"]["player_ids"])
+            for row in league["standings"]:
+                if row["player_id"] not in played_set:
+                    row["pt_history"].append(row["total_pt"])
+
+        # Sort standings (during Finals, Top-4 finalists stay on top ranked among themselves!)
+        if rnd["phase"] == "finals":
+            league["standings"].sort(
+                key=lambda r: (not r.get("in_finals", False), -float(r["total_pt"]), float(r["avg_rank"] or 9.0))
+            )
+        else:
+            league["standings"].sort(
+                key=lambda r: (-float(r["total_pt"]), float(r["avg_rank"] or 9.0), -int(r["max_score"]))
+            )
+
+        for new_rk, row in enumerate(league["standings"], start=1):
+            row["rank"] = new_rk
+            row["rank_delta"] = int(row["prev_rank"]) - new_rk  # Positive = climbed up!
+
+        rnd["status"] = "done"
+        rnd["standings_after"] = [
+            {
+                "player_id": r["player_id"],
+                "name": r["name"],
+                "rank": r["rank"],
+                "rank_delta": r["rank_delta"],
+                "total_pt": r["total_pt"],
+                "last_pt": r["last_pt"],
+            }
+            for r in league["standings"]
+        ]
+        league["completed_rounds"] = sum(1 for r in league["rounds"] if r["status"] == "done")
+
+        # Transition check: Next round, Regular -> Finals, or Season Complete!
+        total_reg = int(league["total_regular_rounds"])
+        cfg = league["config"]
+        if rnd["phase"] == "regular" and round_number >= total_reg:
+            if cfg.get("has_finals", True):
+                self._enter_finals_phase(league)
+            else:
+                self._finalize_league(league)
+        elif rnd["phase"] == "finals" and round_number >= len(league["rounds"]):
+            self._finalize_league(league)
+        else:
+            league["current_round"] = round_number + 1
+
+        self._save()
+        return True
+
+    def _enter_finals_phase(self, league: dict[str, Any]) -> None:
+        cfg = league["config"]
+        top4 = league["standings"][:4]
+        halve = bool(cfg.get("finals_halve_pts", True))
+        for row in league["standings"]:
+            row["in_finals"] = False
+        top4_ids = []
+        for row in top4:
+            row["in_finals"] = True
+            if halve:
+                row["total_pt"] = round(float(row["total_pt"]) / 2.0, 1)
+            else:
+                row["total_pt"] = 0.0
+            row["pt_history"].append(row["total_pt"])
+            top4_ids.append(row["player_id"])
+        for row in league["standings"][4:]:
+            row["pt_history"].append(row["total_pt"])
+
+        # Put human at seat 0 if human made Top 4!
+        if "human" in top4_ids:
+            top4_ids = ["human"] + [p for p in top4_ids if p != "human"]
+
+        finals_n = max(1, min(8, int(cfg.get("finals_rounds", 4))))
+        base_r = len(league["rounds"])
+        for k in range(1, finals_n + 1):
+            league["rounds"].append({
+                "round_number": base_r + k,
+                "phase": "finals",
+                "status": "pending",
+                "human_table": {
+                    "table_index": 1,
+                    "player_ids": list(top4_ids),
+                    "status": "pending",
+                    "result": None,
+                    "replay_id": "",
+                },
+                "npc_tables": [],
+                "standings_after": None,
+            })
+        league["status"] = "finals"
+        league["phase_label"] = "决定战（Final 4）"
+        league["current_round"] = base_r + 1
+
+    def _finalize_league(self, league: dict[str, Any]) -> None:
+        league["status"] = "finished"
+        league["phase_label"] = "赛季已完结"
+        league["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        league["current_game_id"] = None
+        if league["standings"]:
+            champ = league["standings"][0]
+            league["champion"] = {
+                "player_id": champ["player_id"],
+                "name": champ["name"],
+                "engine_label": champ["engine_label"],
+                "total_pt": champ["total_pt"],
+                "is_human": champ["is_human"],
+            }
+        self._archive_copy(league)
+
+    def _archive_copy(self, league: dict[str, Any]) -> None:
+        lid = league["league_id"]
+        self.history = [h for h in self.history if h.get("league_id") != lid]
+        self.history.insert(0, json.loads(json.dumps(league)))
+        self.history = self.history[:30]
+
+    def abandon_or_archive_active(self) -> Optional[dict[str, Any]]:
+        if not self.active:
+            return None
+        act = self.active
+        # Cancel any running NPC background tasks for this league
+        for (lid, _), task in list(self._bg_tasks.items()):
+            if lid == act["league_id"] and not task.done():
+                task.cancel()
+        if act.get("completed_rounds", 0) > 0:
+            self._finalize_league(act)
+        archived = json.loads(json.dumps(act))
+        self.active = None
+        self._save()
+        return archived
+
+    async def simulate_ai_only_finals_round(self, league_id: str, round_number: int) -> dict[str, Any]:
+        """If the human missed the Top-4 Finals, run the real-model AI Finals round to crown the champion."""
+        league = self.get_league(league_id)
+        if not league:
+            raise ValueError("未找到联赛")
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd:
+            raise ValueError("未找到该轮次")
+        tbl = rnd["human_table"]
+        if "human" in tbl["player_ids"]:
+            raise ValueError("你已晋级本场决定战，请亲自上桌！")
+        if tbl["status"] == "done":
+            return league
+        roster_by_id = {p["player_id"]: p for p in league["roster"]}
+        tbl["status"] = "running"
+        self._save()
+        res = await simulate_real_model_npc_table(
+            table_player_ids=list(tbl["player_ids"]),
+            roster_by_id=roster_by_id,
+            rule_preset=league["config"]["rule_preset"],
+            mode=league["config"]["mode"],
+            seed=f"{league_id}-final-r{round_number}-{uuid.uuid4().hex[:4]}",
+        )
+        tbl["result"] = res
+        tbl["status"] = "done"
+        self._try_commit_round(league_id, round_number)
+        return league
+
+    def delete_history(self, league_id: str) -> bool:
+        before = len(self.history)
+        self.history = [h for h in self.history if h.get("league_id") != league_id]
+        if len(self.history) != before:
+            self._save()
+            return True
+        return False
+
+    def build_table_league_info(self, league_id: str, round_number: int) -> Optional[dict[str, Any]]:
+        league = self.get_league(league_id)
+        if not league:
+            return None
+        rnd = next((r for r in league["rounds"] if r["round_number"] == round_number), None)
+        if not rnd:
+            return None
+        st_by_id = {r["player_id"]: r for r in league["standings"]}
+        table_seats = []
+        for pid in rnd["human_table"]["player_ids"]:
+            row = st_by_id.get(pid) or {}
+            table_seats.append({
+                "player_id": pid,
+                "name": row.get("name", pid),
+                "is_human": bool(row.get("is_human", False)),
+                "engine_label": row.get("engine_label", ""),
+                "style_tag": row.get("style_tag", ""),
+                "rank": int(row.get("rank", 1)),
+                "rank_delta": int(row.get("rank_delta", 0)),
+                "total_pt": float(row.get("total_pt", 0.0)),
+                "last_pt": float(row.get("last_pt", 0.0)),
+            })
+        npc_status = [
+            {
+                "table_index": nt["table_index"],
+                "status": nt["status"],
+                "progress": nt.get("progress", ""),
+                "result": nt.get("result"),
+            }
+            for nt in rnd.get("npc_tables") or []
+        ]
+        all_npc_done = all(nt["status"] == "done" for nt in rnd.get("npc_tables") or [])
+        return {
+            "league_id": league["league_id"],
+            "title": league["title"],
+            "status": league["status"],
+            "phase_label": league["phase_label"],
+            "rule_preset": league["config"]["rule_preset"],
+            "rule_name": league["rule_spec"]["name"],
+            "rule_short": league["rule_spec"]["short"],
+            "round_number": round_number,
+            "round_phase": rnd["phase"],
+            "round_status": rnd["status"],
+            "total_rounds": len(league["rounds"]),
+            "total_regular_rounds": league["total_regular_rounds"],
+            "table_seats": table_seats,
+            "human_table_result": rnd["human_table"].get("result"),
+            "npc_tables": npc_status,
+            "all_npc_done": all_npc_done,
+            "top_standings": league["standings"][:8],
+            "all_standings": league["standings"],
+            "human_standing": st_by_id.get("human"),
+            "champion": league.get("champion"),
+        }
+
+    def get_overview_payload(self) -> dict[str, Any]:
+        return {
+            "rulesets": list(LEAGUE_RULESETS.values()),
+            "model_options": list_league_model_options(),
+            "mortal_personas": list(MORTAL_PERSONAS.values()),
+            "default_roster_8": build_default_roster(8),
+            "default_roster_12": build_default_roster(12),
+            "default_roster_16": build_default_roster(16),
+            "active_league": self.active,
+            "history": self.history[:20],
+        }
+
+
+league_store = LeagueStore()

@@ -17,34 +17,99 @@ AKOCHAN_EXE = AKOCHAN_DIR / "system.exe"
 AKOCHAN_DEFAULT_TACTICS = AKOCHAN_DIR / "setup_mjai.json"
 TACTICS_DIR = PROJECT_ROOT / "models" / "akochan_tactics"
 
-# Built-in Akochan rank-point (jun_pt) presets: Avoid 4th / Balanced / Top-seeking
+# Built-in Akochan tactics presets: jun_pt + setup_mjai.json overrides + optional EV/deal-in biases
 AKOCHAN_PRESETS: dict[str, dict[str, Any]] = {
     "akochan": {
         "name": "Akochan · 天凤避四",
+        "tag": "天凤避四",
         "jun_pt": [90, 45, 0, -135],
+        "tactics_overrides": {},
+        "ev_bias": {},
         "description": "天凤凤凰桌顺位配分（+90/+45/0/-135），极度重视避四，放铳风控严格。",
     },
     "akochan_balanced": {
         "name": "Akochan · 均衡标准",
+        "tag": "均衡王道",
         "jun_pt": [90, 30, -30, -90],
-        "description": "经典均衡顺位配分（+90/+30/-30/-90），攻守平衡，适合雀魂等常规规则。",
+        "tactics_overrides": {},
+        "ev_bias": {},
+        "description": "经典均衡顺位配分（+90/+30/-30/-90），攻守平衡，适合多种竞技规则。",
     },
     "akochan_top": {
         "name": "Akochan · 争一激进",
+        "tag": "争一强攻",
         "jun_pt": [150, 30, -60, -120],
+        "tactics_overrides": {"use_ori_exp_at_dp_fuuro": True},
+        "ev_bias": {},
         "description": "争一高赏顺位配分（+150/+30/-60/-120），类 M-League 风格，进攻更积极。",
+    },
+    "akochan_saikouisen": {
+        "name": "Akochan · 最高位战 10-30",
+        "tag": "最高位10-30",
+        "jun_pt": [120, 40, -40, -120],
+        "tactics_overrides": {"use_ori_exp_at_dp_fuuro": True, "do_kan_ordinary": True},
+        "ev_bias": {},
+        "description": "对应最高位战 10-30 马点配分（+120/+40/-40/-120），重视一位与二位连对。",
+    },
+    "akochan_majsoul": {
+        "name": "Akochan · 雀魂玉之间",
+        "tag": "雀魂玉间",
+        "jun_pt": [125, 60, -5, -180],
+        "tactics_overrides": {"use_ori_exp_at_dp_fuuro": True},
+        "ev_bias": {},
+        "description": "雀魂玉之间配分（+125/+60/-5/-180），在强避四基础上积极争冠。",
+    },
+    "akochan_furo_speed": {
+        "name": "Akochan · 鸣牌速攻流",
+        "tag": "速攻鸣牌",
+        "jun_pt": [135, 35, -45, -125],
+        "tactics_overrides": {
+            "use_ori_exp_at_dp_fuuro": True,
+            "do_ankan_inclusive": True,
+            "do_kakan_inclusive": True,
+            "do_kan_ordinary": True,
+        },
+        "ev_bias": {"call_bonus": 10.0, "riichi_bonus": 3.0},
+        "description": "鼓励积极吃碰副露与开杠，加快对局节奏、压制门前手。",
+    },
+    "akochan_iron_wall": {
+        "name": "Akochan · 铁壁守势流",
+        "tag": "铁壁低铳",
+        "jun_pt": [90, 45, 0, -135],
+        "tactics_overrides": {
+            "do_ankan_inclusive": False,
+            "do_kakan_inclusive": False,
+            "do_kan_ordinary": False,
+            "use_ori_exp_at_dp_fuuro": False,
+        },
+        "ev_bias": {"call_bonus": -6.0, "riichi_bonus": -4.0, "deal_in_penalty": -160.0},
+        "description": "克制开杠与边际鸣牌，对即时放铳率施加重度惩罚，极低铳率稳健派。",
+    },
+    "akochan_menzen_cannon": {
+        "name": "Akochan · 门清重炮流",
+        "tag": "门清重炮",
+        "jun_pt": [160, 20, -60, -120],
+        "tactics_overrides": {"do_kan_ordinary": False},
+        "ev_bias": {"call_bonus": -12.0, "riichi_bonus": 9.0, "deal_in_penalty": -35.0},
+        "description": "压低边际副露倾向、强化立直打点追求，专注门前高番重炮。",
     },
 }
 
 
-def _ensure_tactics_file(preset_id: str) -> Path:
+def _ensure_tactics_file(preset_id: str, *, fast_base: bool = False) -> Path:
     TACTICS_DIR.mkdir(parents=True, exist_ok=True)
     preset = AKOCHAN_PRESETS.get(preset_id) or AKOCHAN_PRESETS["akochan"]
-    out = TACTICS_DIR / f"{preset_id}.json"
-    if not out.exists():
-        base = json.loads(AKOCHAN_DEFAULT_TACTICS.read_text(encoding="utf-8"))
-        base["tactics"]["jun_pt"] = preset["jun_pt"]
-        out.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
+    suffix = "_light" if fast_base else ""
+    out = TACTICS_DIR / f"{preset_id}{suffix}.json"
+    base = json.loads(AKOCHAN_DEFAULT_TACTICS.read_text(encoding="utf-8"))
+    base["tactics"]["jun_pt"] = list(preset["jun_pt"])
+    if fast_base:
+        base["tactics"]["base"] = "light"
+    for k, v in (preset.get("tactics_overrides") or {}).items():
+        base["tactics"][k] = v
+    rendered = json.dumps(base, ensure_ascii=False)
+    if not out.exists() or out.read_text(encoding="utf-8") != rendered:
+        out.write_text(rendered, encoding="utf-8")
     return out
 
 
@@ -65,19 +130,43 @@ def _softmax(vals: list[float], temp: float = 3.0) -> list[float]:
     return [e / s for e in exps]
 
 
-def _parse_akochan_review(raw_list: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[CandidateAdvice], dict[str, list[dict[str, Any]]]]:
+def _score_akochan_item(item: dict[str, Any], ev_bias: dict[str, float]) -> float:
+    rev = item.get("review") or {}
+    base_ev = float(rev.get("pt_exp_total", -1e9))
+    if not ev_bias or base_ev <= -1e8:
+        return base_ev
+    moves = item.get("moves") or []
+    first_t = moves[0].get("type", "") if moves else ""
+    if first_t == "hora":
+        return base_ev + 10000.0  # Never suppress winning actions!
+    adj = base_ev
+    if first_t in ("chi", "pon"):
+        adj += float(ev_bias.get("call_bonus", 0.0))
+    elif first_t == "reach":
+        adj += float(ev_bias.get("riichi_bonus", 0.0))
+    deal_p = rev.get("total_houjuu_hai_prob_now")
+    if deal_p is not None and "deal_in_penalty" in ev_bias:
+        adj += float(deal_p) * float(ev_bias["deal_in_penalty"])
+    return adj
+
+
+def _parse_akochan_review(
+    raw_list: list[dict[str, Any]],
+    ev_bias: Optional[dict[str, float]] = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[CandidateAdvice], dict[str, list[dict[str, Any]]]]:
     if not raw_list:
         return {"type": "none"}, [], [], {}
 
+    bias = ev_bias or {}
     has_ev = any("pt_exp_total" in (item.get("review") or {}) for item in raw_list)
     if has_ev:
         raw_list = sorted(
             raw_list,
-            key=lambda x: float((x.get("review") or {}).get("pt_exp_total", -1e9)),
+            key=lambda x: _score_akochan_item(x, bias),
             reverse=True,
         )
 
-    evs = [float((x.get("review") or {}).get("pt_exp_total", 0.0)) for x in raw_list]
+    evs = [_score_akochan_item(x, bias) for x in raw_list]
     probs = _softmax(evs, temp=3.5) if has_ev and len(raw_list) > 1 else [1.0 if i == 0 else 0.0 for i in range(len(raw_list))]
 
     candidates: list[CandidateAdvice] = []
@@ -126,12 +215,22 @@ def _parse_akochan_review(raw_list: list[dict[str, Any]]) -> tuple[dict[str, Any
 class AkochanSeatEngine(BaseSeatEngine):
     """Wraps Akochan `system.exe pipe_detailed <tactics.json> <player_id>` with configurable rank-pt preset."""
 
-    def __init__(self, player_id: int, engine_id: str = "akochan", game_mode: str = "4p-red-half"):
+    def __init__(
+        self,
+        player_id: int,
+        engine_id: str = "akochan",
+        game_mode: str = "4p-red-half",
+        *,
+        akadora: bool = True,
+        fast_base: bool = False,
+    ):
         super().__init__(player_id, game_mode)
         self.engine_id = engine_id if engine_id in AKOCHAN_PRESETS else "akochan"
         preset = AKOCHAN_PRESETS[self.engine_id]
         self.name = preset["name"]
-        self._tactics_path = _ensure_tactics_file(self.engine_id)
+        self._ev_bias: dict[str, float] = dict(preset.get("ev_bias") or {})
+        self._akadora = akadora
+        self._tactics_path = _ensure_tactics_file(self.engine_id, fast_base=fast_base)
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._lock = asyncio.Lock()
         self._pending_followups: list[dict[str, Any]] = []
@@ -157,7 +256,7 @@ class AkochanSeatEngine(BaseSeatEngine):
             return {
                 "type": "start_game",
                 "kyoku_first": 4 if "east" in self.game_mode else 0,
-                "aka_flag": True,
+                "aka_flag": bool(self._akadora),
                 "names": ["P0", "P1", "P2", "P3"],
             }
         return ev
@@ -269,7 +368,10 @@ class AkochanSeatEngine(BaseSeatEngine):
                     elapsed_ms=int((time.perf_counter() - t0) * 1000),
                 )
 
-            best_first, followups, candidates, followups_map = _parse_akochan_review(last_parsed_output)
+            best_first, followups, candidates, followups_map = _parse_akochan_review(
+                last_parsed_output,
+                ev_bias=self._ev_bias,
+            )
             self._pending_followups = list(followups)
             self._last_followups_by_key = followups_map
 

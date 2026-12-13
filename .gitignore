@@ -37,6 +37,8 @@ data/yaku_collection.json
 data/yaku_collection.json.tmp
 data/k_sessions.json
 data/k_sessions.json.tmp
+data/leagues.json
+data/leagues.json.tmp
 data/server.log
 data/server.pid
 data/tenhou_mjlogs/

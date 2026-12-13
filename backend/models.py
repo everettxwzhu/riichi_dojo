@@ -39,7 +39,7 @@ class CoachAdvice(BaseModel):
 
 class GameConfig(BaseModel):
     mode: Literal["4p-red-east", "4p-red-half", "4p-red-single"] = "4p-red-half"
-    rule_preset: Literal["tenhou", "mleague", "majsoul"] = "tenhou"
+    rule_preset: Literal["tenhou", "mleague", "majsoul", "saikouisen", "jpml_a", "parlor_official"] = "tenhou"
     random_first_dealer: bool = True
     human_seat: int = 0  # 0..3, or -1 for 4-AI spectate
     seat_engines: list[str] = Field(default_factory=lambda: ["human", "mortal", "akochan", "balanced"])
@@ -188,6 +188,7 @@ class TableState(BaseModel):
     tenhou_toggles: dict[str, bool] = Field(default_factory=lambda: {"auto_win": False, "no_call": False, "auto_tsumogiri": False})
     arcade_info: Optional[dict[str, Any]] = None
     k_session_info: Optional[dict[str, Any]] = None
+    league_info: Optional[dict[str, Any]] = None
 
 
 class ReplayMeta(BaseModel):

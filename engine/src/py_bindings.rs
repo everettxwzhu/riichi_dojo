@@ -382,6 +382,30 @@ impl PyRuleConfig {
         }
     }
 
+    #[staticmethod]
+    #[pyo3(signature = (mode="4p-red-half"))]
+    fn saikouisen(mode: &str) -> Self {
+        Self {
+            inner: CoreRuleConfig::saikouisen(mode),
+        }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (mode="4p-red-half"))]
+    fn jpml_a(mode: &str) -> Self {
+        Self {
+            inner: CoreRuleConfig::jpml_a(mode),
+        }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (mode="4p-red-half"))]
+    fn parlor_official(mode: &str) -> Self {
+        Self {
+            inner: CoreRuleConfig::parlor_official(mode),
+        }
+    }
+
     #[getter]
     fn kiriage_mangan(&self) -> bool {
         self.inner.kiriage_mangan
@@ -407,6 +431,51 @@ impl PyRuleConfig {
     #[setter]
     fn set_akadora(&mut self, v: bool) {
         self.inner.akadora = v;
+    }
+
+    #[getter]
+    fn ippatsu(&self) -> bool {
+        self.inner.ippatsu
+    }
+    #[setter]
+    fn set_ippatsu(&mut self, v: bool) {
+        self.inner.ippatsu = v;
+    }
+
+    #[getter]
+    fn uradora(&self) -> bool {
+        self.inner.uradora
+    }
+    #[setter]
+    fn set_uradora(&mut self, v: bool) {
+        self.inner.uradora = v;
+    }
+
+    #[getter]
+    fn start_score(&self) -> i32 {
+        self.inner.start_score
+    }
+    #[setter]
+    fn set_start_score(&mut self, v: i32) {
+        self.inner.start_score = v;
+    }
+
+    #[getter]
+    fn return_score(&self) -> i32 {
+        self.inner.return_score
+    }
+    #[setter]
+    fn set_return_score(&mut self, v: i32) {
+        self.inner.return_score = v;
+    }
+
+    #[getter]
+    fn kazoe_yakuman(&self) -> bool {
+        self.inner.kazoe_yakuman
+    }
+    #[setter]
+    fn set_kazoe_yakuman(&mut self, v: bool) {
+        self.inner.kazoe_yakuman = v;
     }
 
     #[getter]

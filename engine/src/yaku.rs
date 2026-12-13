@@ -459,7 +459,7 @@ pub fn evaluate_yaku(
     } else if !is_open && cond.riichi {
         add(YakuId::Riichi, 1);
     }
-    if !is_open && cond.ippatsu && (cond.riichi || cond.double_riichi) {
+    if rule.ippatsu && !is_open && cond.ippatsu && (cond.riichi || cond.double_riichi) {
         add(YakuId::Ippatsu, 1);
     }
     if cond.chankan && !cond.tsumo {
@@ -555,7 +555,7 @@ pub fn evaluate_yaku(
         }
     }
 
-    if (cond.riichi || cond.double_riichi) && !ura_indicators.is_empty() {
+    if rule.uradora && (cond.riichi || cond.double_riichi) && !ura_indicators.is_empty() {
         let ura_targets: Vec<Tile34> = ura_indicators
             .iter()
             .map(|t| t.to_34().dora_from_indicator())
