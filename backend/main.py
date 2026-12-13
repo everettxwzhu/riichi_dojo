@@ -6,7 +6,7 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -28,9 +28,32 @@ from backend.external_sync import (
     update_account_meta,
 )
 from backend.game_manager import GameManager, mask_event_for_player
+from backend.llm_client import (
+    get_public_llm_settings,
+    save_llm_settings,
+    stream_llm_explanation,
+    test_llm_connection,
+)
 from backend.llm_protocol import build_rdmp_packet
+from backend.mistake_deck import (
+    add_card_from_training,
+    answer_mistake_card,
+    build_cards_from_replay_report,
+    delete_mistake_card,
+    list_mistake_cards,
+    reset_mistake_card,
+    upsert_mistake_cards,
+)
 from backend.models import GameConfig
-from backend.reviewer import delete_replay, import_mjai_jsonl, list_replays, load_replay_raw, reconstruct_replay_frames, run_ai_review
+from backend.reviewer import (
+    delete_replay,
+    import_mjai_jsonl,
+    list_replays,
+    load_replay_raw,
+    reconstruct_replay_frames,
+    run_ai_review,
+    run_divergence_review,
+)
 from backend.screenshot_ocr import ocr_screenshots_base64
 from backend.stats import compute_career_stats
 from backend.tenhou_mjlog import import_tenhou_url_as_local_replay
@@ -38,6 +61,7 @@ from backend.training import (
     generate_chinitsu_problem,
     generate_nanikiru_problem,
     generate_score_problem,
+    get_nanikiru_record,
     grade_chinitsu_answer,
     grade_nanikiru_answer,
 )
@@ -288,6 +312,7 @@ async def import_replay(req: ImportReplayRequest) -> dict[str, Any]:
 class ReviewRequest(BaseModel):
     engine_id: str = "mortal"
     player_id: Optional[int] = None
+    auto_collect_mistakes: bool = True
 
 
 @app.post("/api/replays/{replay_id}/analyze")
@@ -297,9 +322,38 @@ async def analyze_replay(replay_id: str, req: ReviewRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="牌谱不存在")
     try:
         report = await run_ai_review(raw, engine_id=req.engine_id, player_id=req.player_id)
-        return report.model_dump()
+        data = report.model_dump()
+        if req.auto_collect_mistakes:
+            reconstructed = reconstruct_replay_frames(raw)
+            cards = build_cards_from_replay_report(raw, reconstructed, data)
+            data["collected_mistakes"] = upsert_mistake_cards(cards)
+        return data
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI 复盘分析失败: {e}")
+
+
+class CompareEnginesRequest(BaseModel):
+    engine_a: str = "mortal"
+    engine_b: str = "akochan"
+    player_id: Optional[int] = None
+
+
+@app.post("/api/replays/{replay_id}/compare")
+async def compare_replay_engines(replay_id: str, req: CompareEnginesRequest) -> dict[str, Any]:
+    raw = load_replay_raw(replay_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="牌谱不存在")
+    if req.engine_a == req.engine_b:
+        raise HTTPException(status_code=400, detail="请选择两个不同的 AI 引擎进行分歧对比")
+    try:
+        return await run_divergence_review(
+            raw,
+            engine_a=req.engine_a,
+            engine_b=req.engine_b,
+            player_id=req.player_id,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"多引擎分歧对比失败: {e}")
 
 
 class ReplayLlmPacketRequest(BaseModel):
@@ -399,6 +453,7 @@ class NanikiruCreateRequest(BaseModel):
     engine_id: str = "mortal"
     difficulty: str = "normal"
     stage: str = "all"
+    focus: str = "general"  # "general" | "defense" | "call"
 
 
 class NanikiruAnswerRequest(BaseModel):
@@ -412,9 +467,147 @@ async def create_nanikiru(req: NanikiruCreateRequest) -> dict[str, Any]:
             engine_id=req.engine_id,
             difficulty=req.difficulty,
             stage=req.stage,
+            focus=req.focus,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"生成何切题失败: {e}")
+        raise HTTPException(status_code=500, detail=f"生成特训题失败: {e}")
+
+
+# === Personal Mistake Deck (个人恶手错题本) APIs ===
+
+@app.get("/api/mistakes")
+async def get_mistakes(
+    category: str = "all",
+    only_due: bool = False,
+    include_mastered: bool = True,
+) -> dict[str, Any]:
+    return list_mistake_cards(
+        category=category,
+        only_due=only_due,
+        include_mastered=include_mastered,
+    )
+
+
+class CollectFromReplayRequest(BaseModel):
+    replay_id: str
+    report: dict[str, Any]
+    frame_indices: Optional[list[int]] = None
+
+
+@app.post("/api/mistakes/from-replay")
+async def collect_mistakes_from_replay(req: CollectFromReplayRequest) -> dict[str, Any]:
+    raw = load_replay_raw(req.replay_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="牌谱不存在")
+    reconstructed = reconstruct_replay_frames(raw)
+    cards = build_cards_from_replay_report(
+        raw,
+        reconstructed,
+        req.report,
+        frame_indices=req.frame_indices,
+    )
+    return upsert_mistake_cards(cards)
+
+
+class CollectFromTrainingRequest(BaseModel):
+    problem_id: str
+    actual_action_key: str
+    actual_label: str
+    severity: str = "mistake"
+    ev_diff: float = 0.0
+
+
+@app.post("/api/mistakes/from-training")
+async def collect_mistake_from_training(req: CollectFromTrainingRequest) -> dict[str, Any]:
+    rec = get_nanikiru_record(req.problem_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="特训题目已过期，无法收藏")
+    return add_card_from_training(
+        problem_record=rec,
+        actual_action_key=req.actual_action_key,
+        actual_label=req.actual_label,
+        severity=req.severity,
+        ev_diff=req.ev_diff,
+    )
+
+
+@app.post("/api/mistakes/{card_id}/answer")
+async def submit_mistake_answer(card_id: str, req: NanikiruAnswerRequest) -> dict[str, Any]:
+    try:
+        return answer_mistake_card(card_id, req.action_key)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/mistakes/{card_id}/reset")
+async def reset_mistake(card_id: str) -> dict[str, Any]:
+    card = reset_mistake_card(card_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail="错题卡片不存在")
+    return {"ok": True, "card": card}
+
+
+@app.delete("/api/mistakes/{card_id}")
+async def remove_mistake(card_id: str) -> dict[str, Any]:
+    if not delete_mistake_card(card_id):
+        raise HTTPException(status_code=404, detail="错题卡片不存在")
+    return {"ok": True, "card_id": card_id}
+
+
+# === Direct LLM Coach Explainer APIs ===
+
+@app.get("/api/llm/settings")
+async def get_llm_settings_api() -> dict[str, Any]:
+    return get_public_llm_settings()
+
+
+class LlmSettingsUpdateRequest(BaseModel):
+    provider: str = "deepseek"
+    base_url: str
+    model: str
+    api_key: Optional[str] = None
+    clear_api_key: bool = False
+    temperature: float = 0.35
+
+
+@app.post("/api/llm/settings")
+async def update_llm_settings_api(req: LlmSettingsUpdateRequest) -> dict[str, Any]:
+    return save_llm_settings(
+        provider=req.provider,
+        base_url=req.base_url,
+        model=req.model,
+        api_key=req.api_key,
+        clear_api_key=req.clear_api_key,
+        temperature=req.temperature,
+    )
+
+
+@app.post("/api/llm/test")
+async def test_llm_settings_api() -> dict[str, Any]:
+    return await test_llm_connection()
+
+
+class LlmExplainRequest(BaseModel):
+    rdmp_prompt: str
+    extra_question: Optional[str] = None
+    divergence_context: Optional[str] = None
+
+
+@app.post("/api/llm/explain")
+async def explain_with_llm(req: LlmExplainRequest) -> StreamingResponse:
+    return StreamingResponse(
+        stream_llm_explanation(
+            rdmp_prompt=req.rdmp_prompt,
+            extra_question=req.extra_question,
+            divergence_context=req.divergence_context,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/training/nanikiru/{problem_id}/answer")

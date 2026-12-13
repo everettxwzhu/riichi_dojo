@@ -324,6 +324,45 @@ export interface ReviewReport {
   blunders_count: number;
   rating: number;
   decisions: ReviewDecisionPoint[];
+  collected_mistakes?: { added: number; updated: number; total: number };
+}
+
+export interface DivergenceItem {
+  frame_index: number;
+  kyoku_index: number;
+  kyoku_label: string;
+  turn_in_kyoku: number;
+  tag: string;
+  disagreement_score: number;
+  actual_action_key: string;
+  actual_label: string;
+  player_alignment: 'agree_a' | 'agree_b' | 'neither';
+  engine_a_best_key: string;
+  engine_a_best_label: string;
+  engine_a_prob: number;
+  engine_a_ev_diff: number;
+  engine_a_candidates: CandidateAdvice[];
+  engine_b_best_key: string;
+  engine_b_best_label: string;
+  engine_b_prob: number;
+  engine_b_ev_diff: number;
+  engine_b_candidates: CandidateAdvice[];
+}
+
+export interface DivergenceReport {
+  replay_id: string;
+  player_id: number;
+  engine_a_id: string;
+  engine_a_name: string;
+  engine_b_id: string;
+  engine_b_name: string;
+  total_common_decisions: number;
+  agreed_count: number;
+  divergence_count: number;
+  agreement_rate: number;
+  report_a: ReviewReport;
+  report_b: ReviewReport;
+  divergences: DivergenceItem[];
 }
 
 export interface RdmpPacket {
@@ -331,6 +370,35 @@ export interface RdmpPacket {
   summary: string;
   prompt_markdown: string;
   protocol_json: Record<string, unknown>;
+}
+
+export interface LlmProviderPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  default_model: string;
+  suggested_models: string[];
+  requires_key: boolean;
+  hint: string;
+}
+
+export interface LlmSettingsPublic {
+  configured: boolean;
+  provider: string;
+  base_url: string;
+  model: string;
+  temperature: number;
+  has_api_key: boolean;
+  api_key_masked: string;
+  presets: LlmProviderPreset[];
+}
+
+export interface CallContextInfo {
+  from_seat: number;
+  from_name: string;
+  rel_label: string;
+  pai: string;
+  pai_zh: string;
 }
 
 export interface NanikiruOption {
@@ -341,30 +409,97 @@ export interface NanikiruOption {
   mjai: Record<string, unknown>;
 }
 
+export interface TrainingSnapshot {
+  mode?: string;
+  mode_label?: string;
+  focus?: 'general' | 'defense' | 'call';
+  round_wind: string;
+  kyoku_number: number;
+  kyoku_label: string;
+  honba: number;
+  riichi_sticks: number;
+  oya: number;
+  remaining_tiles: number;
+  dora_indicators: string[];
+  dora_tiles: string[];
+  turn_in_kyoku: number;
+  actor_seat: number;
+  players: SeatView[];
+  call_context?: CallContextInfo;
+  safety_hints?: Record<string, string>;
+}
+
 export interface NanikiruProblem {
   problem_id: string;
   engine_name: string;
   difficulty: string;
   stage?: string;
+  focus?: 'general' | 'defense' | 'call';
   mode?: string;
   mode_label?: string;
-  snapshot: {
-    mode?: string;
-    mode_label?: string;
-    round_wind: string;
-    kyoku_number: number;
-    kyoku_label: string;
-    honba: number;
-    riichi_sticks: number;
-    oya: number;
-    remaining_tiles: number;
-    dora_indicators: string[];
-    dora_tiles: string[];
-    turn_in_kyoku: number;
-    actor_seat: number;
-    players: SeatView[];
-  };
+  snapshot: TrainingSnapshot;
   options: NanikiruOption[];
+}
+
+export interface MistakeCard {
+  card_id: string;
+  source: 'replay' | 'training';
+  source_label: string;
+  replay_id: string | null;
+  frame_index: number | null;
+  mode: string;
+  rule_preset: string;
+  category: 'defense' | 'call' | 'riichi' | 'all_last' | 'efficiency' | string;
+  category_label?: string;
+  engine_id: string;
+  engine_name: string;
+  severity: 'blunder' | 'mistake' | 'inaccuracy';
+  ev_diff: number;
+  actual_action_key: string;
+  actual_label: string;
+  best_action_key: string;
+  best_label: string;
+  snapshot: TrainingSnapshot;
+  options: NanikiruOption[];
+  candidates: CandidateAdvice[];
+  box: number;
+  attempts: number;
+  correct_streak: number;
+  mastered: boolean;
+  is_due?: boolean;
+  created_at: string;
+  last_reviewed_at: string | null;
+  next_review_at: string;
+}
+
+export interface MistakeDeckResponse {
+  stats: {
+    total: number;
+    due: number;
+    mastered: number;
+    by_category: Record<string, { total: number; due: number; mastered: number }>;
+    categories: Record<string, { label: string; desc: string }>;
+  };
+  cards: MistakeCard[];
+}
+
+export interface MistakeAnswerGrade {
+  card_id: string;
+  is_match: boolean;
+  severity: 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+  ev_diff: number;
+  actual_action_key: string;
+  actual_label: string;
+  original_mistake_label: string;
+  best_action_key: string;
+  best_label: string;
+  candidates: CandidateAdvice[];
+  engine_name: string;
+  box: number;
+  correct_streak: number;
+  mastered: boolean;
+  next_review_at: string;
+  rdmp: RdmpPacket;
 }
 
 export interface NanikiruGrade {

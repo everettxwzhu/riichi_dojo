@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import datetime
@@ -554,3 +555,114 @@ async def run_ai_review(
         rating=rating,
         decisions=decisions,
     )
+
+
+async def run_divergence_review(
+    replay_data: dict[str, Any],
+    engine_a: str = "mortal",
+    engine_b: str = "akochan",
+    player_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Compare two AI engines (e.g. Mortal 争一/均衡 vs Akochan 天凤避四) across every decision
+    and surface their sharpest strategic divergences."""
+    pid = int(replay_data.get("human_seat", 0)) if player_id is None else player_id
+    if pid < 0:
+        pid = 0
+
+    report_a, report_b = await asyncio.gather(
+        run_ai_review(replay_data, engine_id=engine_a, player_id=pid),
+        run_ai_review(replay_data, engine_id=engine_b, player_id=pid),
+    )
+
+    reconstructed = reconstruct_replay_frames(replay_data)
+    frames_by_idx = {int(f["frame_index"]): f for f in (reconstructed.get("frames") or [])}
+
+    map_a = {d.frame_index: d for d in report_a.decisions}
+    map_b = {d.frame_index: d for d in report_b.decisions}
+    common_frames = sorted(set(map_a.keys()) & set(map_b.keys()))
+
+    agreed_count = 0
+    divergences: list[dict[str, Any]] = []
+
+    for fidx in common_frames:
+        da = map_a[fidx]
+        db = map_b[fidx]
+        if da.best_action_key == db.best_action_key:
+            agreed_count += 1
+            continue
+
+        # Compute conviction-weighted disagreement score (0..200)
+        a_top_prob = da.candidates[0].prob if da.candidates else 0.5
+        a_prob_of_b = next((c.prob for c in da.candidates if c.action_key == db.best_action_key), 0.0)
+        b_top_prob = db.candidates[0].prob if db.candidates else 0.5
+        b_prob_of_a = next((c.prob for c in db.candidates if c.action_key == da.best_action_key), 0.0)
+        disagreement_score = round(((a_top_prob - a_prob_of_b) + (b_top_prob - b_prob_of_a)) * 100.0, 1)
+
+        # Classify strategic disagreement theme
+        at = da.best_action_key.split(":")[0]
+        bt = db.best_action_key.split(":")[0]
+        frame = frames_by_idx.get(fidx)
+        opp_riichi = bool(
+            frame
+            and any(
+                int(p.get("seat", -1)) != pid and bool(p.get("is_riichi"))
+                for p in (frame.get("players") or [])
+            )
+        )
+        if at == "reach" or bt == "reach":
+            tag = "立直 / 默听分歧"
+        elif at in ("chi", "pon", "daiminkan", "none") or bt in ("chi", "pon", "daiminkan", "none"):
+            tag = "副露 / 门前分歧"
+        elif opp_riichi:
+            tag = "攻守 / 弃和分歧"
+        else:
+            tag = "牌效 / 打点分歧"
+
+        if da.is_match and not db.is_match:
+            player_alignment = "agree_a"
+        elif db.is_match and not da.is_match:
+            player_alignment = "agree_b"
+        else:
+            player_alignment = "neither"
+
+        divergences.append({
+            "frame_index": fidx,
+            "kyoku_index": da.kyoku_index,
+            "kyoku_label": da.kyoku_label,
+            "turn_in_kyoku": da.turn_in_kyoku,
+            "tag": tag,
+            "disagreement_score": disagreement_score,
+            "actual_action_key": da.actual_action_key,
+            "actual_label": da.actual_label,
+            "player_alignment": player_alignment,
+            "engine_a_best_key": da.best_action_key,
+            "engine_a_best_label": da.best_label,
+            "engine_a_prob": round(a_top_prob * 100.0, 1),
+            "engine_a_ev_diff": da.ev_diff,
+            "engine_a_candidates": [c.model_dump() for c in da.candidates[:4]],
+            "engine_b_best_key": db.best_action_key,
+            "engine_b_best_label": db.best_label,
+            "engine_b_prob": round(b_top_prob * 100.0, 1),
+            "engine_b_ev_diff": db.ev_diff,
+            "engine_b_candidates": [c.model_dump() for c in db.candidates[:4]],
+        })
+
+    divergences.sort(key=lambda x: (-x["disagreement_score"], x["frame_index"]))
+    total_common = len(common_frames)
+    agreement_rate = round((agreed_count / total_common * 100.0) if total_common > 0 else 100.0, 1)
+
+    return {
+        "replay_id": replay_data["replay_id"],
+        "player_id": pid,
+        "engine_a_id": report_a.engine_id,
+        "engine_a_name": report_a.engine_name,
+        "engine_b_id": report_b.engine_id,
+        "engine_b_name": report_b.engine_name,
+        "total_common_decisions": total_common,
+        "agreed_count": agreed_count,
+        "divergence_count": len(divergences),
+        "agreement_rate": agreement_rate,
+        "report_a": report_a.model_dump(),
+        "report_b": report_b.model_dump(),
+        "divergences": divergences,
+    }

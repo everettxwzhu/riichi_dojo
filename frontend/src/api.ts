@@ -3,8 +3,12 @@ import type {
   ChinitsuGrade,
   ChinitsuProblem,
   CoachAdvice,
+  DivergenceReport,
   EngineInfo,
   GameConfig,
+  LlmSettingsPublic,
+  MistakeAnswerGrade,
+  MistakeDeckResponse,
   MortalModelCatalogItem,
   NanikiruGrade,
   NanikiruProblem,
@@ -94,10 +98,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ jsonl, name, human_seat: humanSeat }),
     }),
-  analyzeReplay: (replayId: string, engineId: string, playerId: number) =>
-    jsonFetch<ReviewReport>(`/api/replays/${replayId}/analyze`, {
+  analyzeReplay: (replayId: string, engineId: string, playerId: number, autoCollectMistakes = true) =>
+    jsonFetch<ReviewReport>(`/api/replays/${encodeURIComponent(replayId)}/analyze`, {
       method: 'POST',
-      body: JSON.stringify({ engine_id: engineId, player_id: playerId }),
+      body: JSON.stringify({
+        engine_id: engineId,
+        player_id: playerId,
+        auto_collect_mistakes: autoCollectMistakes,
+      }),
+    }),
+  compareReplayEngines: (replayId: string, engineA: string, engineB: string, playerId?: number) =>
+    jsonFetch<DivergenceReport>(`/api/replays/${encodeURIComponent(replayId)}/compare`, {
+      method: 'POST',
+      body: JSON.stringify({ engine_a: engineA, engine_b: engineB, player_id: playerId }),
     }),
   getReplayLlmPacket: (
     replayId: string,
@@ -134,11 +147,70 @@ export const api = {
       },
     ),
 
-  // Training Dojo & Career Stats
-  createNanikiru: (engineId: string, difficulty: string, stage = 'all') =>
+  // Training Dojo, Mistake Deck & Direct LLM
+  createNanikiru: (
+    engineId: string,
+    difficulty: string,
+    stage = 'all',
+    focus: 'general' | 'defense' | 'call' = 'general',
+  ) =>
     jsonFetch<NanikiruProblem>('/api/training/nanikiru', {
       method: 'POST',
-      body: JSON.stringify({ engine_id: engineId, difficulty, stage }),
+      body: JSON.stringify({ engine_id: engineId, difficulty, stage, focus }),
+    }),
+  getMistakes: (params?: { category?: string; only_due?: boolean; include_mastered?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set('category', params.category);
+    if (params?.only_due !== undefined) qs.set('only_due', String(params.only_due));
+    if (params?.include_mastered !== undefined) qs.set('include_mastered', String(params.include_mastered));
+    const qstr = qs.toString();
+    return jsonFetch<MistakeDeckResponse>(`/api/mistakes${qstr ? `?${qstr}` : ''}`);
+  },
+  collectMistakesFromReplay: (replayId: string, report: ReviewReport, frameIndices?: number[]) =>
+    jsonFetch<{ added: number; updated: number; total: number }>('/api/mistakes/from-replay', {
+      method: 'POST',
+      body: JSON.stringify({ replay_id: replayId, report, frame_indices: frameIndices }),
+    }),
+  collectMistakeFromTraining: (payload: {
+    problem_id: string;
+    actual_action_key: string;
+    actual_label: string;
+    severity: string;
+    ev_diff: number;
+  }) =>
+    jsonFetch<{ added: number; updated: number; total: number }>('/api/mistakes/from-training', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  answerMistake: (cardId: string, actionKey: string) =>
+    jsonFetch<MistakeAnswerGrade>(`/api/mistakes/${encodeURIComponent(cardId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ action_key: actionKey }),
+    }),
+  resetMistake: (cardId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/mistakes/${encodeURIComponent(cardId)}/reset`, {
+      method: 'POST',
+    }),
+  deleteMistake: (cardId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/mistakes/${encodeURIComponent(cardId)}`, {
+      method: 'DELETE',
+    }),
+  getLlmSettings: () => jsonFetch<LlmSettingsPublic>('/api/llm/settings'),
+  saveLlmSettings: (payload: {
+    provider: string;
+    base_url: string;
+    model: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+    temperature?: number;
+  }) =>
+    jsonFetch<LlmSettingsPublic>('/api/llm/settings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testLlmSettings: () =>
+    jsonFetch<{ ok: boolean; model?: string; reply?: string; error?: string }>('/api/llm/test', {
+      method: 'POST',
     }),
   answerNanikiru: (problemId: string, actionKey: string) =>
     jsonFetch<NanikiruGrade>(`/api/training/nanikiru/${encodeURIComponent(problemId)}/answer`, {

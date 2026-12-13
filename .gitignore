@@ -29,6 +29,12 @@ data/career_accounts.json
 data/career_accounts.json.tmp
 data/career_goal.json
 data/career_goal.json.tmp
+data/mistake_deck.json
+data/mistake_deck.json.tmp
+data/llm_settings.json
+data/llm_settings.json.tmp
+data/server.log
+data/server.pid
 data/tenhou_mjlogs/
 
 # Rust & Swift build artifacts
@@ -43,3 +49,4 @@ backend/tools/vision_ocr
 .vscode/
 .idea/
 *.log
+雀道 Riichi Dojo.app/

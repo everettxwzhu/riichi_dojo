@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookmarkPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -8,6 +10,7 @@ import {
   Eye,
   EyeOff,
   GitBranch,
+  GitCompare,
   Play,
   SkipBack,
   SkipForward,
@@ -16,7 +19,16 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../api';
-import type { EngineInfo, RdmpPacket, ReplayData, ReplayMeta, ReviewDecisionPoint, ReviewReport } from '../types';
+import type {
+  DivergenceItem,
+  DivergenceReport,
+  EngineInfo,
+  RdmpPacket,
+  ReplayData,
+  ReplayMeta,
+  ReviewDecisionPoint,
+  ReviewReport,
+} from '../types';
 import { LlmShareModal } from './LlmShareModal';
 import { MahjongTable } from './MahjongTable';
 import { TileSvg } from './TileSvg';
@@ -50,16 +62,30 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     () => engines.filter((e) => e.available && e.supports_review),
     [engines],
   );
+  const [reviewMode, setReviewMode] = useState<'single' | 'compare'>('single');
   const [reviewEngineId, setReviewEngineId] = useState<string>(
     reviewEngines[0]?.id || 'mortal',
   );
+  const [compareEngineA, setCompareEngineA] = useState<string>(
+    reviewEngines.find((e) => e.id.startsWith('mortal'))?.id || reviewEngines[0]?.id || 'mortal',
+  );
+  const [compareEngineB, setCompareEngineB] = useState<string>(
+    reviewEngines.find((e) => e.id === 'akochan')?.id ||
+      reviewEngines.find((e) => e.id.startsWith('akochan'))?.id ||
+      reviewEngines[1]?.id ||
+      reviewEngines[0]?.id ||
+      'akochan',
+  );
   const [report, setReport] = useState<ReviewReport | null>(null);
+  const [divergenceReport, setDivergenceReport] = useState<DivergenceReport | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState('');
   const [onlyMistakes, setOnlyMistakes] = useState(false);
+  const [savedFrameSet, setSavedFrameSet] = useState<Set<number>>(new Set());
 
   // Cache reports by (replayId, engineId, seat) + sequence guard against out-of-order responses
   const reportCacheRef = useRef<Map<string, ReviewReport>>(new Map());
+  const compareCacheRef = useRef<Map<string, DivergenceReport>>(new Map());
   const reqSeqRef = useRef(0);
 
   const [showImport, setShowImport] = useState(false);
@@ -68,6 +94,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   const [importError, setImportError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [llmPacket, setLlmPacket] = useState<RdmpPacket | null>(null);
+  const [llmDivergenceCtx, setLlmDivergenceCtx] = useState<string | undefined>(undefined);
   const [exportingLlm, setExportingLlm] = useState(false);
   const [takingOver, setTakingOver] = useState(false);
 
@@ -88,6 +115,8 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   useEffect(() => {
     if (!selectedId) return;
     setReport(null);
+    setDivergenceReport(null);
+    setSavedFrameSet(new Set());
     setAnalyzeError('');
     api
       .getReplay(selectedId)
@@ -98,6 +127,21 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       })
       .catch((e) => setAnalyzeError(String(e)));
   }, [selectedId]);
+
+  // Keep default compareEngineA / compareEngineB valid once engines list loads
+  useEffect(() => {
+    if (reviewEngines.length === 0) return;
+    if (!reviewEngines.some((e) => e.id === compareEngineA)) {
+      setCompareEngineA(reviewEngines[0].id);
+    }
+    if (!reviewEngines.some((e) => e.id === compareEngineB) || compareEngineB === compareEngineA) {
+      const alt =
+        reviewEngines.find((e) => e.id === 'akochan' && e.id !== compareEngineA) ||
+        reviewEngines.find((e) => e.id.startsWith('akochan') && e.id !== compareEngineA) ||
+        reviewEngines.find((e) => e.id !== compareEngineA);
+      if (alt) setCompareEngineB(alt.id);
+    }
+  }, [reviewEngines]);
 
   const frames = replay?.frames || [];
   const currentFrame = frames[frameIdx] || null;
@@ -113,6 +157,18 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   }, [report]);
 
   const currentDecision = decisionByFrame.get(frameIdx) || null;
+
+  const divergenceByFrame = useMemo(() => {
+    const m = new Map<number, DivergenceItem>();
+    if (divergenceReport) {
+      for (const d of divergenceReport.divergences) {
+        m.set(d.frame_index, d);
+      }
+    }
+    return m;
+  }, [divergenceReport]);
+
+  const currentDivergence = divergenceByFrame.get(frameIdx) || null;
 
   const filteredDecisions = useMemo(() => {
     if (!report) return [];
@@ -158,26 +214,88 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [frames.length, jumpMismatch]);
 
-  const handleExportLlm = async () => {
+  const handleExportLlm = async (divItem?: DivergenceItem) => {
     if (!selectedId || !currentFrame) return;
     setExportingLlm(true);
     setAnalyzeError('');
     try {
+      const useEngineId = divItem ? divergenceReport?.engine_a_id || compareEngineA : reviewEngineId;
+      const useEngineName = divItem ? divergenceReport?.engine_a_name : report?.engine_name;
+      const useCandidates = divItem ? divItem.engine_a_candidates : currentDecision?.candidates;
       const pkt = await api.getReplayLlmPacket(selectedId, {
         frame_index: frameIdx,
         player_id: perspectiveSeat,
-        engine_id: reviewEngineId,
-        engine_name: report?.engine_name,
-        candidates: currentDecision?.candidates,
-        actual_label: currentDecision?.actual_label,
-        actual_action_key: currentDecision?.actual_action_key,
-        severity: currentDecision?.severity,
+        engine_id: useEngineId,
+        engine_name: useEngineName,
+        candidates: useCandidates,
+        actual_label: divItem ? divItem.actual_label : currentDecision?.actual_label,
+        actual_action_key: divItem ? divItem.actual_action_key : currentDecision?.actual_action_key,
+        severity: divItem ? undefined : currentDecision?.severity,
       });
+      if (divItem && divergenceReport) {
+        const bTop = divItem.engine_b_candidates
+          .slice(0, 3)
+          .map((c, i) => `#${i + 1} ${c.label} (${(c.prob * 100).toFixed(0)}%${c.ev !== null ? `, PT ${c.ev.toFixed(1)}` : c.q_value !== null ? `, Q ${c.q_value.toFixed(2)}` : ''})`)
+          .join('；');
+        setLlmDivergenceCtx(
+          `这是双引擎分歧局面（${divItem.tag}）：\n` +
+            `- 引擎 A【${divergenceReport.engine_a_name}】首选：${divItem.engine_a_best_label}（${divItem.engine_a_prob}%）\n` +
+            `- 引擎 B【${divergenceReport.engine_b_name}】首选：${divItem.engine_b_best_label}（${divItem.engine_b_prob}%）\n` +
+            `- 引擎 B 完整候选：${bTop}\n` +
+            `- 玩家实战选择：${divItem.actual_label}\n` +
+            `请重点对比两个引擎（如争一平衡视角 vs 天凤避四视角）为什么在此处产生分歧，以及在当前场况下人类实战该偏向哪一方。`,
+        );
+      } else {
+        setLlmDivergenceCtx(undefined);
+      }
       setLlmPacket(pkt);
     } catch (e) {
       setAnalyzeError(`生成 LLM 局面协议失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setExportingLlm(false);
+    }
+  };
+
+  const handleSaveFrameToMistakes = async (fIdx: number) => {
+    if (!selectedId || !report) return;
+    try {
+      await api.collectMistakesFromReplay(selectedId, report, [fIdx]);
+      setSavedFrameSet((prev) => new Set(prev).add(fIdx));
+    } catch (e) {
+      setAnalyzeError(`收入错题本失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleCompareEngines = async () => {
+    if (!selectedId) return;
+    if (compareEngineA === compareEngineB) {
+      setAnalyzeError('请选择两个不同的引擎进行对比');
+      return;
+    }
+    const cacheKey = `${selectedId}|${compareEngineA}|${compareEngineB}|${perspectiveSeat}`;
+    const cached = compareCacheRef.current.get(cacheKey);
+    if (cached) {
+      setDivergenceReport(cached);
+      setAnalyzeError('');
+      if (cached.divergences[0]) setFrameIdx(cached.divergences[0].frame_index);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
+    setAnalyzing(true);
+    setAnalyzeError('');
+    try {
+      const rep = await api.compareReplayEngines(selectedId, compareEngineA, compareEngineB, perspectiveSeat);
+      if (seq !== reqSeqRef.current) return;
+      compareCacheRef.current.set(cacheKey, rep);
+      setDivergenceReport(rep);
+      if (rep.divergences[0]) {
+        setFrameIdx(rep.divergences[0].frame_index);
+      }
+    } catch (e) {
+      if (seq !== reqSeqRef.current) return;
+      setAnalyzeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (seq === reqSeqRef.current) setAnalyzing(false);
     }
   };
 
@@ -332,7 +450,7 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                 <button
                   type="button"
                   disabled={exportingLlm}
-                  onClick={handleExportLlm}
+                  onClick={() => handleExportLlm()}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/90 hover:bg-amber-400 disabled:opacity-40 text-stone-950 font-bold whitespace-nowrap cursor-pointer"
                   title="把当前巡的牌效、安全度与 Mortal Q值打包成 RDMP 协议，发给 LLM 深度解读"
                 >
@@ -511,28 +629,91 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <select
-              value={reviewEngineId}
-              onChange={(e) => setReviewEngineId(e.target.value)}
-              className="flex-1 bg-[#182521] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-stone-100"
-            >
-              {reviewEngines.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </select>
+          {/* Single-Engine vs Dual-Engine Divergence Mode Switcher */}
+          <div className="grid grid-cols-2 gap-1 bg-black/35 p-0.5 rounded-lg border border-white/10 text-[11px]">
             <button
               type="button"
-              disabled={!selectedId || analyzing}
-              onClick={handleAnalyze}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white shrink-0 cursor-pointer"
+              onClick={() => setReviewMode('single')}
+              className={`py-1 rounded font-semibold cursor-pointer ${
+                reviewMode === 'single' ? 'bg-emerald-600 text-white' : 'text-stone-400 hover:text-stone-200'
+              }`}
             >
-              <Play className="w-3.5 h-3.5" />
-              {analyzing ? '复盘中…' : '开始复盘'}
+              单引擎复盘
+            </button>
+            <button
+              type="button"
+              onClick={() => setReviewMode('compare')}
+              className={`inline-flex items-center justify-center gap-1 py-1 rounded font-semibold cursor-pointer ${
+                reviewMode === 'compare' ? 'bg-amber-600 text-white' : 'text-stone-400 hover:text-stone-200'
+              }`}
+            >
+              <GitCompare className="w-3 h-3" />
+              双引擎分歧对比
             </button>
           </div>
+
+          {reviewMode === 'single' ? (
+            <div className="flex items-center gap-2">
+              <select
+                value={reviewEngineId}
+                onChange={(e) => setReviewEngineId(e.target.value)}
+                className="flex-1 bg-[#182521] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-stone-100"
+              >
+                {reviewEngines.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!selectedId || analyzing}
+                onClick={handleAnalyze}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white shrink-0 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {analyzing ? '复盘中…' : '开始复盘'}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={compareEngineA}
+                  onChange={(e) => setCompareEngineA(e.target.value)}
+                  className="bg-[#182521] border border-emerald-500/40 rounded-lg px-2 py-1.5 text-[11px] text-emerald-100"
+                  title="引擎 A"
+                >
+                  {reviewEngines.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      A: {e.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={compareEngineB}
+                  onChange={(e) => setCompareEngineB(e.target.value)}
+                  className="bg-[#182521] border border-amber-500/40 rounded-lg px-2 py-1.5 text-[11px] text-amber-100"
+                  title="引擎 B"
+                >
+                  {reviewEngines.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      B: {e.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={!selectedId || analyzing || reviewEngines.length < 2}
+                onClick={handleCompareEngines}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 cursor-pointer"
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                {analyzing ? '双引擎并行分析中…' : '雷达扫描双引擎分歧点'}
+              </button>
+            </div>
+          )}
 
           {analyzeError && (
             <div className="text-xs text-red-300 bg-red-950/50 border border-red-500/40 rounded-lg px-2.5 py-1.5">
@@ -543,7 +724,174 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
 
         {/* Report Summary + Current Step Comparison + Decision List */}
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
-          {report ? (
+          {reviewMode === 'compare' ? (
+            divergenceReport ? (
+              <>
+                {/* Dual-engine summary header */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div className="bg-black/35 border border-white/10 rounded-lg p-2 text-center">
+                    <div className="text-[10px] text-stone-400">双引擎一致</div>
+                    <div className="text-base font-bold font-mono text-emerald-300">
+                      {divergenceReport.agreement_rate}%
+                    </div>
+                  </div>
+                  <div className="bg-black/35 border border-amber-500/35 rounded-lg p-2 text-center">
+                    <div className="text-[10px] text-amber-300">分歧手数</div>
+                    <div className="text-base font-bold font-mono text-amber-300">
+                      {divergenceReport.divergence_count}
+                    </div>
+                  </div>
+                  <div className="bg-black/35 border border-white/10 rounded-lg p-2 text-center">
+                    <div className="text-[10px] text-stone-400">共同评估</div>
+                    <div className="text-base font-bold font-mono text-stone-200">
+                      {divergenceReport.total_common_decisions}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="bg-emerald-950/40 border border-emerald-500/35 rounded-lg px-2.5 py-1.5">
+                    <div className="text-emerald-300 font-bold truncate">A: {divergenceReport.engine_a_name}</div>
+                    <div className="text-stone-300 font-mono">
+                      你的一致率 {divergenceReport.report_a.match_rate}% · 评分 {divergenceReport.report_a.rating}
+                    </div>
+                  </div>
+                  <div className="bg-amber-950/35 border border-amber-500/35 rounded-lg px-2.5 py-1.5">
+                    <div className="text-amber-300 font-bold truncate">B: {divergenceReport.engine_b_name}</div>
+                    <div className="text-stone-300 font-mono">
+                      你的一致率 {divergenceReport.report_b.match_rate}% · 评分 {divergenceReport.report_b.rating}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Current Frame Side-by-Side Divergence Card */}
+                {currentDivergence ? (
+                  <div className="bg-[#15241f] border border-amber-400/50 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-stone-100">
+                        {currentDivergence.kyoku_label} 第 {currentDivergence.turn_in_kyoku} 巡
+                      </span>
+                      <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold">
+                        {currentDivergence.tag}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] bg-black/30 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-stone-300">
+                        你的实战：<b className="text-white">{currentDivergence.actual_label}</b>
+                      </span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                          currentDivergence.player_alignment === 'agree_a'
+                            ? 'bg-emerald-500/25 text-emerald-200'
+                            : currentDivergence.player_alignment === 'agree_b'
+                              ? 'bg-amber-500/25 text-amber-200'
+                              : 'bg-red-500/25 text-red-200'
+                        }`}
+                      >
+                        {currentDivergence.player_alignment === 'agree_a'
+                          ? '你同意 A'
+                          : currentDivergence.player_alignment === 'agree_b'
+                            ? '你同意 B'
+                            : '三方不同'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="bg-emerald-950/50 border border-emerald-500/40 rounded-lg p-2 space-y-1">
+                        <div className="text-[10px] text-emerald-300 font-bold truncate">
+                          A: {divergenceReport.engine_a_name}
+                        </div>
+                        {currentDivergence.engine_a_candidates.slice(0, 3).map((c, idx) => (
+                          <div key={idx} className="flex items-center justify-between gap-1">
+                            <span className={idx === 0 ? 'font-bold text-emerald-200 truncate' : 'text-stone-300 truncate'}>
+                              {idx + 1}. {c.label}
+                            </span>
+                            <span className="font-mono text-stone-300 shrink-0">{(c.prob * 100).toFixed(0)}%</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="bg-amber-950/45 border border-amber-500/40 rounded-lg p-2 space-y-1">
+                        <div className="text-[10px] text-amber-300 font-bold truncate">
+                          B: {divergenceReport.engine_b_name}
+                        </div>
+                        {currentDivergence.engine_b_candidates.slice(0, 3).map((c, idx) => (
+                          <div key={idx} className="flex items-center justify-between gap-1">
+                            <span className={idx === 0 ? 'font-bold text-amber-200 truncate' : 'text-stone-300 truncate'}>
+                              {idx + 1}. {c.label}
+                            </span>
+                            <span className="font-mono text-stone-300 shrink-0">{(c.prob * 100).toFixed(0)}%</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={exportingLlm}
+                      onClick={() => handleExportLlm(currentDivergence)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {exportingLlm ? '打包中…' : '让 AI 教练裁决此分歧（直连 LLM）'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs text-stone-400 bg-black/25 border border-white/10 rounded-lg p-2.5">
+                    点击下方任意争议手，跳转至牌桌并对比两个引擎的候选排序。
+                  </div>
+                )}
+
+                {/* Divergence List */}
+                <div className="space-y-1">
+                  <div className="text-[11px] text-stone-400 pt-1">
+                    争议手清单（按分歧烈度排序，共 {divergenceReport.divergences.length} 手）
+                  </div>
+                  {divergenceReport.divergences.map((d, idx) => {
+                    const active = d.frame_index === frameIdx;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setFrameIdx(d.frame_index)}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-amber-900/35 border-amber-400/70'
+                            : 'bg-black/25 border-white/5 hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-stone-200">
+                            {d.kyoku_label} · {d.turn_in_kyoku}巡
+                          </span>
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                            {d.tag}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] mt-1">
+                          <span className="text-emerald-300">A: {d.engine_a_best_label}</span>
+                          <span className="text-amber-300">B: {d.engine_b_best_label}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {divergenceReport.divergences.length === 0 && (
+                    <div className="text-center text-xs text-stone-500 py-6">
+                      两个引擎本局意见完全一致！
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col items-center justify-center text-center py-12 text-stone-400 gap-2">
+                <GitCompare className="w-7 h-7 opacity-40 text-amber-300" />
+                <div className="text-xs text-stone-200 font-semibold">双引擎分歧点雷达</div>
+                <div className="text-[11px] text-stone-500 leading-relaxed">
+                  同时用 Mortal（争一/均衡）与 Akochan（天凤避四）并行复盘同一局，自动标出两大顶级 AI 观点冲突的经典争议手。
+                </div>
+              </div>
+            )
+          ) : report ? (
             <>
               {/* Active Report Engine & Seat Badge (prevents confusion when switching dropdowns) */}
               <div className="flex items-center justify-between text-[11px] bg-black/30 border border-white/10 rounded-lg px-2.5 py-1.5">
@@ -554,6 +902,13 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                   视角：{replay?.meta.names[report.player_id] || `座位${report.player_id + 1}`}
                 </span>
               </div>
+              {report.collected_mistakes && (report.collected_mistakes.added > 0 || report.collected_mistakes.updated > 0) && (
+                <div className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                  <span>
+                    已自动收入错题本（新增 {report.collected_mistakes.added} 题，库内共 {report.collected_mistakes.total} 题）
+                  </span>
+                </div>
+              )}
               {(report.engine_id !== reviewEngineId || report.player_id !== perspectiveSeat) && (
                 <div className="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
                   已切换引擎或视角，请点上方「开始复盘」刷新结果。
@@ -652,18 +1007,18 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                     })}
                   </div>
 
-                  {/* Quick Actions on Decision Card: LLM RDMP + What-If Takeover */}
+                  {/* Quick Actions on Decision Card: LLM Direct Explain + What-If Takeover + Save Mistake */}
                   <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/10">
                     <button
                       type="button"
                       disabled={exportingLlm}
-                      onClick={handleExportLlm}
+                      onClick={() => handleExportLlm()}
                       className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      {exportingLlm ? '打包中…' : '给 LLM 解读此手'}
+                      {exportingLlm ? '打包中…' : 'AI 教练解读'}
                     </button>
-                    {onTakeover && (
+                    {onTakeover ? (
                       <button
                         type="button"
                         disabled={takingOver}
@@ -673,8 +1028,30 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                         <GitBranch className="w-3.5 h-3.5" />
                         {takingOver ? '接管中…' : '原地接管重打'}
                       </button>
-                    )}
+                    ) : null}
                   </div>
+                  <button
+                    type="button"
+                    disabled={savedFrameSet.has(currentDecision.frame_index)}
+                    onClick={() => handleSaveFrameToMistakes(currentDecision.frame_index)}
+                    className={`w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      savedFrameSet.has(currentDecision.frame_index)
+                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-200'
+                    }`}
+                  >
+                    {savedFrameSet.has(currentDecision.frame_index) ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        已收入个人错题本
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        手动收入个人错题本
+                      </>
+                    )}
+                  </button>
                 </div>
               ) : (
                 <div className="text-xs text-stone-400 bg-black/25 border border-white/10 rounded-lg p-2.5">
@@ -790,7 +1167,16 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           </div>
         </div>
       )}
-      {llmPacket && <LlmShareModal packet={llmPacket} onClose={() => setLlmPacket(null)} />}
+      {llmPacket && (
+        <LlmShareModal
+          packet={llmPacket}
+          divergenceContext={llmDivergenceCtx}
+          onClose={() => {
+            setLlmPacket(null);
+            setLlmDivergenceCtx(undefined);
+          }}
+        />
+      )}
     </div>
   );
 };

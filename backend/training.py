@@ -11,9 +11,10 @@ from riichi_engine import ActionType
 
 from backend.engines.registry import create_seat_engine
 from backend.game_manager import format_kyoku_label, mask_event_for_player
-from backend.llm_protocol import build_rdmp_packet
+from backend.llm_protocol import _classify_tile_safety, _compute_riichi_safety, build_rdmp_packet
 from backend.tiles import (
     SEAT_WINDS,
+    count_visible_t34,
     dora_from_indicator,
     format_mjai_action_label,
     is_red_five,
@@ -125,14 +126,62 @@ def _extract_snapshot_from_env(env: riichi_engine.RiichiEnv, obs: Any, seat: int
     }
 
 
+def get_nanikiru_record(problem_id: str) -> Optional[dict[str, Any]]:
+    return _NANIKIRU_CACHE.get(problem_id)
+
+
+def _slice_current_kyoku_log(full_log: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    kyoku_start_idx = 0
+    for idx in range(len(full_log) - 1, -1, -1):
+        if full_log[idx].get("type") == "start_kyoku":
+            kyoku_start_idx = idx
+            break
+    if kyoku_start_idx > 0 and full_log and full_log[0].get("type") == "start_game":
+        return [full_log[0]] + full_log[kyoku_start_idx:]
+    return full_log
+
+
+def _attach_defense_safety_hints(snap: dict[str, Any]) -> None:
+    """Annotate each tile in the actor's hand with exact genbutsu / suji / kabe safety vs Riichi opponents."""
+    actor_seat = int(snap["actor_seat"])
+    players = snap["players"]
+    actor = next((p for p in players if int(p["seat"]) == actor_seat), None)
+    if actor is None:
+        return
+    if not any(int(p["seat"]) != actor_seat and p.get("is_riichi") for p in players):
+        return
+
+    my_tiles = [t["pai"] for t in (actor.get("hand") or [])]
+    if actor.get("drawn_tile"):
+        my_tiles.append(actor["drawn_tile"]["pai"])
+    all_disc = [[d["pai"] for d in (p.get("discards") or [])] for p in players]
+    all_melds = [[m["tiles"] for m in (p.get("melds") or [])] for p in players]
+    visible = count_visible_t34(my_tiles, all_disc, all_melds, snap.get("dora_indicators") or [])
+    safety_map = _compute_riichi_safety(players, visible, actor_seat)
+
+    hints: dict[str, str] = {}
+    for pai in set(my_tiles):
+        tag = _classify_tile_safety(pai, safety_map, visible, actor_seat)
+        if tag:
+            hints[pai] = tag
+    snap["safety_hints"] = hints
+
+
 async def generate_nanikiru_problem(
     engine_id: str = "mortal",
     difficulty: str = "normal",
     stage: str = "all",
+    focus: str = "general",
 ) -> dict[str, Any]:
-    """Generate a real-table mid-game 何切 problem in Hanchan (南风场 / 4p-red-half) using fast Rust simulation + Mortal evaluation."""
+    """Generate a real-table Hanchan training problem using fast Rust rollout + Mortal/Akochan evaluation.
+    Supports three tactical focuses:
+    - `general`: 实战何切 (mid/late Hanchan 0-1 shanten tile efficiency & value)
+    - `defense`: 对立直防守特训 (opponent has declared Riichi -> push / fold / mawashi)
+    - `call`:    何鸣特训 (response phase with Chi / Pon / Daiminkan vs Pass)
+    """
     game_mode = "4p-red-half"
     stage_norm = stage if stage in ("all", "south", "east") else "all"
+    focus_norm = focus if focus in ("general", "defense", "call") else "general"
     seed_base = int(time.time() * 1000) ^ random.randint(1, 999999)
     chosen_env = None
     chosen_obs = None
@@ -140,37 +189,40 @@ async def generate_nanikiru_problem(
     chosen_log: list[dict[str, Any]] = []
     chosen_decision = None
     chosen_engine_name = engine_id
+    chosen_call_context: Optional[dict[str, Any]] = None
 
-    # Try up to 10 fast Rust hanchan rollouts to find an authentic, non-trivial 0-1 shanten decision point
-    for attempt in range(10):
+    max_attempts = 16 if focus_norm in ("defense", "call") else 10
+    prefer_call_action = focus_norm == "call" and (random.Random(seed_base).random() < 0.55)
+
+    for attempt in range(max_attempts):
         env = riichi_engine.RiichiEnv(
             game_mode=game_mode,
-            seed=f"nanikiru-{seed_base}-{attempt}",
+            seed=f"drill-{focus_norm}-{seed_base}-{attempt}",
             random_first_dealer=True,
         )
         obs = env.reset()
         rng = random.Random(seed_base + attempt * 7919)
         if stage_norm == "south":
-            # 南1 ~ 南4
             target_abs_kyoku = rng.randint(4, 7)
         elif stage_norm == "east":
-            # 东1 ~ 东4 (still inside a Hanchan match)
             target_abs_kyoku = rng.randint(0, 3)
         else:
-            # Full Hanchan (东1 ~ 南4), weighted toward South round where score/rank stakes matter most
             target_abs_kyoku = rng.choices(range(8), weights=[1, 1, 2, 2, 3, 3, 3, 3], k=1)[0]
 
         target_turn_min = 5 if difficulty == "normal" else (7 if difficulty == "hard" else 3)
+        if focus_norm == "call":
+            target_turn_min = 2 if difficulty != "hard" else 5
+
         steps = 0
         evals_in_attempt = 0
-        last_eval_key: tuple[int, int, int] = (-1, -1, -1)
+        last_eval_key: tuple[int, int, int, int] = (-1, -1, -1, -1)
         found = False
-        while not env.done() and steps < 1400:
+
+        while not env.done() and steps < 1600:
             steps += 1
             cur_wind = int(env.round_wind)
             cur_abs_kyoku = cur_wind * 4 + int(env.kyoku_idx)
 
-            # Stop early if we already passed East round when user explicitly requested East stage
             if stage_norm == "east" and cur_wind >= 1:
                 break
 
@@ -178,49 +230,115 @@ async def generate_nanikiru_problem(
                 (stage_norm == "south" and cur_wind >= 1 and cur_abs_kyoku >= target_abs_kyoku)
                 or (stage_norm == "east" and cur_wind == 0 and cur_abs_kyoku >= target_abs_kyoku)
                 or (stage_norm == "all" and cur_abs_kyoku >= target_abs_kyoku)
-                or (attempt >= 7 and (stage_norm != "south" or cur_wind >= 1))
+                or (attempt >= max_attempts - 4 and (stage_norm != "south" or cur_wind >= 1))
             )
 
-            if in_target_stage and evals_in_attempt < 4 and len(obs) == 1:
+            # === Branch A: Call-decision (何鸣特训) on Response phase ===
+            if focus_norm == "call" and in_target_stage and evals_in_attempt < 6:
+                for seat, o in obs.items():
+                    if env.riichi_declared[seat] or env.remaining_tiles < 14:
+                        continue
+                    legal = o.legal_actions()
+                    has_pass = any(a.action_type == ActionType.PASS for a in legal)
+                    has_ron = any(a.action_type == ActionType.RON for a in legal)
+                    has_call = any(
+                        a.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
+                        for a in legal
+                    )
+                    turns = len(o.discards[seat]) + 1
+                    eval_key = (cur_abs_kyoku, int(env.honba), seat, steps)
+                    if not (has_pass and has_call and not has_ron and turns >= target_turn_min and eval_key != last_eval_key):
+                        continue
+
+                    last_eval_key = eval_key
+                    evals_in_attempt += 1
+                    full_log = json.loads(env.mjai_log_slice_json(0))
+                    kyoku_log = _slice_current_kyoku_log(full_log)
+                    ai = create_seat_engine(engine_id, player_id=seat, game_mode=game_mode)
+                    try:
+                        masked = [mask_event_for_player(ev, seat) for ev in kyoku_log]
+                        dec = await ai.feed_events(masked, need_action=True, obs=o)
+                    finally:
+                        await ai.close()
+
+                    if dec and len(dec.candidates) >= 2:
+                        top_c = dec.candidates[0]
+                        top_p = float(top_c.prob)
+                        is_ai_call = top_c.action_key != "none"
+                        interesting = (
+                            (is_ai_call and (prefer_call_action or attempt >= 4))
+                            or (not is_ai_call and top_p < 0.88 and (not prefer_call_action or attempt >= 4))
+                            or (top_p < 0.94 and attempt >= 8)
+                            or attempt >= max_attempts - 3
+                        )
+                        if interesting:
+                            # Locate triggering dahai event
+                            last_dahai = next(
+                                (e for e in reversed(full_log) if e.get("type") == "dahai"),
+                                None,
+                            )
+                            call_ctx = None
+                            if last_dahai is not None:
+                                from_s = int(last_dahai["actor"])
+                                rel = (from_s - seat + 4) % 4
+                                rel_zh = {1: "下家", 2: "对家", 3: "上家"}.get(rel, "他家")
+                                call_ctx = {
+                                    "from_seat": from_s,
+                                    "from_name": ["东家", "南家", "西家", "北家"][(from_s - int(env.oya)) % 4],
+                                    "rel_label": rel_zh,
+                                    "pai": last_dahai.get("pai", ""),
+                                    "pai_zh": tile_zh(last_dahai.get("pai", "")),
+                                }
+                            chosen_env = env
+                            chosen_obs = o
+                            chosen_seat = seat
+                            chosen_log = full_log
+                            chosen_decision = dec
+                            chosen_engine_name = ai.name
+                            chosen_call_context = call_ctx
+                            found = True
+                            break
+                if found:
+                    break
+
+            # === Branch B: Discard-turn drills (general 何切 / defense 对立直防守) ===
+            elif focus_norm in ("general", "defense") and in_target_stage and evals_in_attempt < 5 and len(obs) == 1:
                 seat, o = next(iter(obs.items()))
                 legal = o.legal_actions()
                 discards = [a for a in legal if a.action_type == ActionType.DISCARD]
                 has_win = any(a.action_type in (ActionType.TSUMO, ActionType.RON) for a in legal)
                 turns = len(o.discards[seat]) + 1
-                eval_key = (cur_abs_kyoku, int(env.honba), turns // 2)
-                # Good nanikiru spot: mid-game, not in riichi, not winning, >= 8 discard choices, 0..1 shanten
+                eval_key = (cur_abs_kyoku, int(env.honba), seat, turns // 2)
+                opp_riichi = any(bool(env.riichi_declared[s]) for s in range(4) if s != seat)
+                min_rem = 10 if focus_norm == "defense" else 16
+                min_disc = 6 if focus_norm == "defense" else 8
+
                 if (
                     eval_key != last_eval_key
                     and not env.riichi_declared[seat]
                     and not has_win
                     and turns >= target_turn_min
-                    and len(discards) >= 8
-                    and env.remaining_tiles >= 16
+                    and len(discards) >= min_disc
+                    and env.remaining_tiles >= min_rem
+                    and (focus_norm != "defense" or opp_riichi)
                 ):
                     hand = list(o.hand)
                     best_sh = min(
                         int(riichi_engine.calculate_shanten(hand[:i] + hand[i + 1 :], len(o.melds[seat])))
                         for i in range(len(hand))
                     )
-                    want_riichi_pressure = difficulty == "hard" and any(env.riichi_declared)
-                    if best_sh in (0, 1) and (difficulty != "hard" or want_riichi_pressure or attempt >= 4):
+                    if focus_norm == "defense":
+                        # 0..2 shanten under opponent Riichi creates authentic push/fold/mawashi spots
+                        qualifies = best_sh <= 2 or attempt >= max_attempts - 4
+                    else:
+                        want_riichi_pressure = difficulty == "hard" and opp_riichi
+                        qualifies = best_sh in (0, 1) and (difficulty != "hard" or want_riichi_pressure or attempt >= 4)
+
+                    if qualifies:
                         last_eval_key = eval_key
                         evals_in_attempt += 1
-                        # Evaluate this position with Mortal / selected engine in Hanchan (南风场) mode.
-                        # Pass only [start_game] + current kyoku events: `start_kyoku` carries exact
-                        # round wind, kyoku, honba, kyotaku, oya, and all 4 scores, avoiding replaying
-                        # finished prior kyokus (especially critical for Akochan's per-turn evaluation).
                         full_log = json.loads(env.mjai_log_slice_json(0))
-                        kyoku_start_idx = 0
-                        for idx in range(len(full_log) - 1, -1, -1):
-                            if full_log[idx].get("type") == "start_kyoku":
-                                kyoku_start_idx = idx
-                                break
-                        kyoku_log = (
-                            [full_log[0]] + full_log[kyoku_start_idx:]
-                            if kyoku_start_idx > 0 and full_log and full_log[0].get("type") == "start_game"
-                            else full_log
-                        )
+                        kyoku_log = _slice_current_kyoku_log(full_log)
                         ai = create_seat_engine(engine_id, player_id=seat, game_mode=game_mode)
                         try:
                             masked = [mask_event_for_player(ev, seat) for ev in kyoku_log]
@@ -229,9 +347,8 @@ async def generate_nanikiru_problem(
                             await ai.close()
 
                         if dec and len(dec.candidates) >= 2:
-                            # Ensure non-triviality (top choice prob < 96% unless fallback)
                             top_p = float(dec.candidates[0].prob)
-                            if top_p < 0.96 or attempt >= 6:
+                            if top_p < 0.96 or attempt >= max_attempts - 4:
                                 chosen_env = env
                                 chosen_obs = o
                                 chosen_seat = seat
@@ -277,11 +394,16 @@ async def generate_nanikiru_problem(
             break
 
     if chosen_env is None or chosen_obs is None or chosen_decision is None:
-        raise RuntimeError("生成何切题失败，请重试")
+        raise RuntimeError("生成特训题失败，请重试")
 
     snap = _extract_snapshot_from_env(chosen_env, chosen_obs, chosen_seat, chosen_log)
     snap["mode"] = game_mode
     snap["mode_label"] = "南风场（半庄）"
+    snap["focus"] = focus_norm
+    if chosen_call_context is not None:
+        snap["call_context"] = chosen_call_context
+    _attach_defense_safety_hints(snap)
+
     legal = chosen_obs.legal_actions()
     options: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
@@ -300,13 +422,15 @@ async def generate_nanikiru_problem(
         })
 
     cands_dicts = [c.model_dump() for c in chosen_decision.candidates]
-    problem_id = f"nk_{uuid.uuid4().hex[:8]}"
+    prefix = {"general": "nk", "defense": "df", "call": "cl"}[focus_norm]
+    problem_id = f"{prefix}_{uuid.uuid4().hex[:8]}"
     record = {
         "problem_id": problem_id,
         "engine_id": engine_id,
         "engine_name": chosen_engine_name,
         "difficulty": difficulty,
         "stage": stage_norm,
+        "focus": focus_norm,
         "mode": game_mode,
         "snapshot": snap,
         "options": options,
@@ -321,6 +445,7 @@ async def generate_nanikiru_problem(
         "engine_name": chosen_engine_name,
         "difficulty": difficulty,
         "stage": stage_norm,
+        "focus": focus_norm,
         "mode": game_mode,
         "mode_label": "南风场（半庄）",
         "snapshot": snap,
@@ -358,6 +483,10 @@ def grade_nanikiru_answer(problem_id: str, action_key: str) -> dict[str, Any]:
         severity = "blunder"
 
     snap = rec["snapshot"]
+    focus_label = {
+        "defense": "特训道场·对立直防守",
+        "call": "特训道场·何鸣判断",
+    }.get(str(rec.get("focus", "general")), "特训道场·实战何切")
     rdmp = build_rdmp_packet(
         mode=rec.get("mode", "4p-red-half"),
         rule_preset="tenhou",
@@ -375,7 +504,7 @@ def grade_nanikiru_answer(problem_id: str, action_key: str) -> dict[str, Any]:
         actual_choice_label=actual_label,
         actual_choice_key=action_key,
         severity=severity,
-        source_label="特训道场·实战何切",
+        source_label=focus_label,
         turn_in_kyoku=snap["turn_in_kyoku"],
     )
 

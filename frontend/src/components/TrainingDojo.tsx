@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookmarkPlus,
+  BookOpen,
   Brain,
   Calculator,
+  Check,
   CheckCircle2,
   Flame,
+  Hand,
   Layers,
   RefreshCw,
+  Shield,
   Sparkles,
   Timer,
   XCircle,
@@ -22,13 +27,15 @@ import type {
 } from '../types';
 import { LlmShareModal } from './LlmShareModal';
 import { MeldStrip } from './MeldStrip';
+import { MistakeDeckTab } from './MistakeDeckTab';
 import { TileSvg } from './TileSvg';
 
 interface TrainingDojoProps {
   engines: EngineInfo[];
 }
 
-type DrillTab = 'nanikiru' | 'chinitsu' | 'score';
+type DrillTab = 'nanikiru' | 'mistakes' | 'chinitsu' | 'score';
+type DrillFocus = 'general' | 'defense' | 'call';
 
 const SEVERITY_STYLE = {
   good: { label: '与 AI 一致！', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50' },
@@ -43,10 +50,11 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
   const [tab, setTab] = useState<DrillTab>('nanikiru');
   const [llmPacket, setLlmPacket] = useState<RdmpPacket | null>(null);
 
-  // === Tab 1: Nanikiru ===
+  // === Tab 1: Nanikiru / Defense / Call Drills ===
   const availableEngines = engines.filter((e) => e.available);
   const defaultMortal = availableEngines.find((e) => e.id.startsWith('mortal'))?.id || 'balanced';
   const [nkEngine, setNkEngine] = useState(defaultMortal);
+  const [nkFocus, setNkFocus] = useState<DrillFocus>('general');
   const [nkDiff, setNkDiff] = useState<'easy' | 'normal' | 'hard'>('normal');
   const [nkStage, setNkStage] = useState<'all' | 'south' | 'east'>('all');
   const [nkProb, setNkProb] = useState<NanikiruProblem | null>(null);
@@ -54,6 +62,9 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
   const [nkLoading, setNkLoading] = useState(false);
   const [nkError, setNkError] = useState('');
   const [nkStats, setNkStats] = useState({ total: 0, hits: 0, streak: 0 });
+  const [showSafetyHints, setShowSafetyHints] = useState(false);
+  const [savedToDeck, setSavedToDeck] = useState(false);
+  const [mistakeDueCount, setMistakeDueCount] = useState<number>(0);
 
   // === Tab 2: Chinitsu Multi-wait ===
   const [chDiff, setChDiff] = useState<'easy' | 'normal' | 'hard'>('normal');
@@ -73,12 +84,18 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
   const [scSubmitted, setScSubmitted] = useState(false);
   const [scStats, setScStats] = useState({ total: 0, hits: 0, streak: 0 });
 
-  const loadNanikiru = async (engId = nkEngine, diff = nkDiff, stage = nkStage) => {
+  const loadNanikiru = async (
+    engId = nkEngine,
+    diff = nkDiff,
+    stage = nkStage,
+    focus: DrillFocus = nkFocus,
+  ) => {
     setNkLoading(true);
     setNkError('');
     setNkGrade(null);
+    setSavedToDeck(false);
     try {
-      const p = await api.createNanikiru(engId, diff, stage);
+      const p = await api.createNanikiru(engId, diff, stage, focus);
       setNkProb(p);
     } catch (e) {
       setNkError(e instanceof Error ? e.message : String(e));
@@ -86,6 +103,13 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
       setNkLoading(false);
     }
   };
+
+  useEffect(() => {
+    api
+      .getMistakes({ only_due: true })
+      .then((res) => setMistakeDueCount(res.stats.due))
+      .catch(() => {});
+  }, []);
 
   const loadChinitsu = async (diff = chDiff) => {
     setChGrade(null);
@@ -134,6 +158,23 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
     }));
   };
 
+  const handleSaveCurrentToDeck = async () => {
+    if (!nkProb || !nkGrade || savedToDeck) return;
+    try {
+      const res = await api.collectMistakeFromTraining({
+        problem_id: nkProb.problem_id,
+        actual_action_key: nkGrade.actual_action_key,
+        actual_label: nkGrade.actual_label,
+        severity: nkGrade.severity,
+        ev_diff: nkGrade.ev_diff,
+      });
+      setSavedToDeck(true);
+      if (res.added > 0) setMistakeDueCount((c) => c + res.added);
+    } catch {
+      // ignore
+    }
+  };
+
   const submitChinitsu = async () => {
     if (!chProb || chGrade) return;
     const res = await api.answerChinitsu(chProb.problem_id, chSelected);
@@ -174,12 +215,13 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
       <div className="max-w-[1060px] mx-auto px-5 py-6 space-y-5">
         {/* Top Sub-nav */}
         <div className="bg-[#091c17]/90 border border-emerald-800/70 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ['nanikiru', '实战何切特训（Mortal 判卷 + LLM 解读）', Brain],
-                ['chinitsu', '清一色多面听速算', Layers],
-                ['score', '番符与点数心算', Calculator],
+                ['nanikiru', '实战专项特训（何切 / 防守 / 何鸣）', Brain],
+                ['mistakes', '个人恶手错题本', BookOpen],
+                ['chinitsu', '清一色多面听', Layers],
+                ['score', '番符点数心算', Calculator],
               ] as const
             ).map(([k, label, Icon]) => (
               <button
@@ -194,6 +236,11 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
               >
                 <Icon className="w-3.5 h-3.5" />
                 {label}
+                {k === 'mistakes' && mistakeDueCount > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-stone-950 text-[10px] font-black">
+                    {mistakeDueCount}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -221,9 +268,58 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
           </div>
         </div>
 
-        {/* ==================== TAB 1: NANIKIRU ==================== */}
+        {/* ==================== TAB 1: NANIKIRU / DEFENSE / CALL ==================== */}
         {tab === 'nanikiru' && (
           <div className="space-y-4">
+            {/* Tactical Focus Switcher (综合何切 / 对立直防守 / 何鸣判断) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {(
+                [
+                  {
+                    id: 'general' as const,
+                    title: '综合实战何切',
+                    desc: '半庄中后盘 0~1 向听，练牌效、打点与立直判断',
+                    Icon: Brain,
+                    activeCls: 'bg-emerald-700/35 border-emerald-400 text-emerald-100',
+                  },
+                  {
+                    id: 'defense' as const,
+                    title: '对立直防守特训',
+                    desc: '必遇对手立直！专项练押引、兜牌与现物/筋/壁判断',
+                    Icon: Shield,
+                    activeCls: 'bg-red-800/35 border-red-400 text-red-100',
+                  },
+                  {
+                    id: 'call' as const,
+                    title: '何鸣判断特训',
+                    desc: '必遇吃 / 碰 / 明杠时机！专项练速攻副露 vs 门前高打点',
+                    Icon: Hand,
+                    activeCls: 'bg-amber-700/35 border-amber-400 text-amber-100',
+                  },
+                ]
+              ).map(({ id, title, desc, Icon, activeCls }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setNkFocus(id);
+                    loadNanikiru(nkEngine, nkDiff, nkStage, id);
+                  }}
+                  className={`text-left rounded-xl p-3 border transition-all cursor-pointer ${
+                    nkFocus === id
+                      ? `${activeCls} shadow-lg`
+                      : 'bg-[#0d1c18]/85 border-white/10 text-stone-300 hover:bg-white/5'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-xs">
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{title}</span>
+                  </div>
+                  <div className="text-[11px] opacity-80 mt-1 leading-snug">{desc}</div>
+                </button>
+              ))}
+            </div>
+
             {/* Controls */}
             <div className="bg-[#0d1c18]/90 border border-white/10 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -232,7 +328,7 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                   value={nkEngine}
                   onChange={(e) => {
                     setNkEngine(e.target.value);
-                    loadNanikiru(e.target.value, nkDiff, nkStage);
+                    loadNanikiru(e.target.value, nkDiff, nkStage, nkFocus);
                   }}
                   className="bg-[#182521] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-stone-100"
                 >
@@ -256,7 +352,7 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                     type="button"
                     onClick={() => {
                       setNkStage(st);
-                      loadNanikiru(nkEngine, nkDiff, st);
+                      loadNanikiru(nkEngine, nkDiff, st, nkFocus);
                     }}
                     className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
                       nkStage === st
@@ -268,30 +364,46 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                   </button>
                 ))}
 
-                <span className="text-stone-400 ml-2">局面难度：</span>
-                {(
-                  [
-                    ['easy', '早巡牌效'],
-                    ['normal', '中盘均衡'],
-                    ['hard', '高压立直'],
-                  ] as const
-                ).map(([d, lbl]) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => {
-                      setNkDiff(d);
-                      loadNanikiru(nkEngine, d, nkStage);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
-                      nkDiff === d
-                        ? 'bg-emerald-600/80 border-emerald-400 text-white font-semibold'
-                        : 'bg-black/30 border-white/10 text-stone-300'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+                {nkFocus === 'general' && (
+                  <>
+                    <span className="text-stone-400 ml-2">局面难度：</span>
+                    {(
+                      [
+                        ['easy', '早巡牌效'],
+                        ['normal', '中盘均衡'],
+                        ['hard', '高压立直'],
+                      ] as const
+                    ).map(([d, lbl]) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => {
+                          setNkDiff(d);
+                          loadNanikiru(nkEngine, d, nkStage, nkFocus);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                          nkDiff === d
+                            ? 'bg-emerald-600/80 border-emerald-400 text-white font-semibold'
+                            : 'bg-black/30 border-white/10 text-stone-300'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                {nkFocus === 'defense' && (
+                  <label className="inline-flex items-center gap-1.5 ml-2 text-stone-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showSafetyHints}
+                      onChange={(e) => setShowSafetyHints(e.target.checked)}
+                      className="accent-emerald-500 cursor-pointer"
+                    />
+                    作答前显示现物/筋标
+                  </label>
+                )}
               </div>
 
               <button
@@ -405,26 +517,57 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                   })}
                 </div>
 
+                {/* Call-Decision Banner when in 何鸣特训 */}
+                {nkProb.snapshot.call_context && (
+                  <div className="bg-amber-950/50 border border-amber-400/60 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-sm text-amber-100">
+                      <Hand className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span>
+                        <b>{nkProb.snapshot.call_context.rel_label}（{nkProb.snapshot.call_context.from_name}）</b>
+                        刚刚打出 <b className="text-amber-200">{nkProb.snapshot.call_context.pai_zh}</b> — 是否鸣牌？
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-amber-200/80">待鸣牌</span>
+                      <TileSvg pai={nkProb.snapshot.call_context.pai} size="md" highlight="riichi" />
+                    </div>
+                  </div>
+                )}
+
                 {/* Your Hand (Click any tile to submit!) */}
                 <div className="bg-black/30 border border-white/10 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-stone-300 font-semibold">
-                      你的手牌（点击下方任意手牌或动作按钮提交你的选择）：
+                      {nkProb.snapshot.call_context
+                        ? '你的手牌（请点击右侧「吃 / 碰 / 明杠 / 过」按钮作答）：'
+                        : '你的手牌（点击下方任意手牌或动作按钮提交你的选择）：'}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {nkProb.options
                         .filter((o) => o.type !== 'dahai')
-                        .map((o) => (
-                          <button
-                            key={o.action_key}
-                            type="button"
-                            disabled={Boolean(nkGrade)}
-                            onClick={() => submitNanikiru(o.action_key)}
-                            className="px-3 py-1 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 cursor-pointer"
-                          >
-                            {o.label}
-                          </button>
-                        ))}
+                        .map((o) => {
+                          const isBest = nkGrade?.best_action_key === o.action_key;
+                          const isMine = nkGrade?.actual_action_key === o.action_key;
+                          return (
+                            <button
+                              key={o.action_key}
+                              type="button"
+                              disabled={Boolean(nkGrade)}
+                              onClick={() => submitNanikiru(o.action_key)}
+                              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-65 ${
+                                isBest
+                                  ? 'bg-emerald-500 text-stone-950 ring-2 ring-emerald-200'
+                                  : isMine
+                                    ? 'bg-sky-500 text-stone-950 ring-2 ring-sky-200'
+                                    : o.type === 'none'
+                                      ? 'bg-stone-700 hover:bg-stone-600 text-stone-100'
+                                      : 'bg-amber-500 hover:bg-amber-400 text-stone-950'
+                              }`}
+                            >
+                              {o.label}
+                            </button>
+                          );
+                        })}
                     </div>
                   </div>
 
@@ -433,42 +576,83 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                       const key = `dahai:${t.pai}`;
                       const isBest = nkGrade?.best_action_key === key;
                       const isMine = nkGrade?.actual_action_key === key;
+                      const isCallDrill = Boolean(nkProb.snapshot.call_context);
+                      const safetyTag = nkProb.snapshot.safety_hints?.[t.pai];
+                      const revealSafety = Boolean(safetyTag && (showSafetyHints || nkGrade));
+                      const isGenbutsu = Boolean(safetyTag?.includes('现物'));
+                      const isSujiOrKabe = Boolean(safetyTag?.includes('表筋') || safetyTag?.includes('壁牌') || safetyTag?.includes('极安'));
                       return (
                         <button
                           key={t.tid}
                           type="button"
-                          disabled={Boolean(nkGrade)}
-                          onClick={() => submitNanikiru(key)}
-                          className={`transition-transform rounded-md ${
-                            nkGrade ? '' : 'hover:-translate-y-2.5 cursor-pointer'
+                          disabled={Boolean(nkGrade) || isCallDrill}
+                          onClick={() => !isCallDrill && submitNanikiru(key)}
+                          title={revealSafety ? safetyTag : undefined}
+                          className={`relative flex flex-col items-center transition-transform rounded-md ${
+                            nkGrade || isCallDrill ? 'cursor-default' : 'hover:-translate-y-2.5 cursor-pointer'
                           } ${isBest ? 'ring-2 ring-emerald-400 -translate-y-2' : isMine ? 'ring-2 ring-amber-400' : ''}`}
                         >
+                          {revealSafety && (
+                            <span
+                              className={`mb-1 px-1 rounded text-[9px] font-bold ${
+                                isGenbutsu
+                                  ? 'bg-emerald-500/85 text-stone-950'
+                                  : isSujiOrKabe
+                                    ? 'bg-sky-500/75 text-stone-950'
+                                    : 'bg-red-500/50 text-red-100'
+                              }`}
+                            >
+                              {isGenbutsu ? '现物' : safetyTag?.includes('表筋') ? '筋' : safetyTag?.includes('壁') ? '壁' : safetyTag?.includes('极安') ? '安字' : '危'}
+                            </span>
+                          )}
                           <TileSvg pai={t.pai} size="lg" />
                         </button>
                       );
                     })}
-                    {actorPlayer.drawn_tile && (
-                      <button
-                        type="button"
-                        disabled={Boolean(nkGrade)}
-                        onClick={() => submitNanikiru(`dahai:${actorPlayer.drawn_tile!.pai}`)}
-                        className={`ml-3 transition-transform rounded-md ${
-                          nkGrade ? '' : 'hover:-translate-y-2.5 cursor-pointer'
-                        } ${
-                          nkGrade?.best_action_key === `dahai:${actorPlayer.drawn_tile.pai}`
-                            ? 'ring-2 ring-emerald-400 -translate-y-2'
-                            : nkGrade?.actual_action_key === `dahai:${actorPlayer.drawn_tile.pai}`
-                              ? 'ring-2 ring-amber-400'
-                              : ''
-                        }`}
-                      >
-                        <TileSvg pai={actorPlayer.drawn_tile.pai} size="lg" />
-                      </button>
-                    )}
+                    {actorPlayer.drawn_tile && (() => {
+                      const dt = actorPlayer.drawn_tile;
+                      const isCallDrill = Boolean(nkProb.snapshot.call_context);
+                      const safetyTag = nkProb.snapshot.safety_hints?.[dt.pai];
+                      const revealSafety = Boolean(safetyTag && (showSafetyHints || nkGrade));
+                      const isGenbutsu = Boolean(safetyTag?.includes('现物'));
+                      const isSujiOrKabe = Boolean(safetyTag?.includes('表筋') || safetyTag?.includes('壁牌') || safetyTag?.includes('极安'));
+                      return (
+                        <button
+                          type="button"
+                          disabled={Boolean(nkGrade) || isCallDrill}
+                          onClick={() => !isCallDrill && submitNanikiru(`dahai:${dt.pai}`)}
+                          title={revealSafety ? safetyTag : undefined}
+                          className={`ml-3 flex flex-col items-center transition-transform rounded-md ${
+                            nkGrade || isCallDrill ? 'cursor-default' : 'hover:-translate-y-2.5 cursor-pointer'
+                          } ${
+                            nkGrade?.best_action_key === `dahai:${dt.pai}`
+                              ? 'ring-2 ring-emerald-400 -translate-y-2'
+                              : nkGrade?.actual_action_key === `dahai:${dt.pai}`
+                                ? 'ring-2 ring-amber-400'
+                                : ''
+                          }`}
+                        >
+                          {revealSafety && (
+                            <span
+                              className={`mb-1 px-1 rounded text-[9px] font-bold ${
+                                isGenbutsu
+                                  ? 'bg-emerald-500/85 text-stone-950'
+                                  : isSujiOrKabe
+                                    ? 'bg-sky-500/75 text-stone-950'
+                                    : 'bg-red-500/50 text-red-100'
+                              }`}
+                            >
+                              {isGenbutsu ? '现物' : safetyTag?.includes('表筋') ? '筋' : safetyTag?.includes('壁') ? '壁' : safetyTag?.includes('极安') ? '安字' : '危'}
+                            </span>
+                          )}
+                          <TileSvg pai={dt.pai} size="lg" />
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 
-                {/* Grading & RDMP LLM Share */}
+                {/* Grading & Direct LLM Explain + Save to Mistake Deck */}
                 {nkGrade && (
                   <div className="bg-[#11201c] border border-emerald-500/45 rounded-xl p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -487,14 +671,27 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={savedToDeck}
+                          onClick={handleSaveCurrentToDeck}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                            savedToDeck
+                              ? 'bg-emerald-950/70 border-emerald-400/50 text-emerald-300'
+                              : 'bg-white/5 hover:bg-white/15 border-white/15 text-stone-200'
+                          }`}
+                        >
+                          {savedToDeck ? <Check className="w-3.5 h-3.5" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+                          {savedToDeck ? '已收入错题本' : '收入错题本'}
+                        </button>
                         <button
                           type="button"
                           onClick={() => setLlmPacket(nkGrade.rdmp)}
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 shadow cursor-pointer"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
-                          复制给 LLM 解读 Mortal 选择（RDMP）
+                          AI 教练直连解读
                         </button>
                         <button
                           type="button"
@@ -546,7 +743,15 @@ export const TrainingDojo: React.FC<TrainingDojoProps> = ({ engines }) => {
           </div>
         )}
 
-        {/* ==================== TAB 2: CHINITSU MULTI-WAIT ==================== */}
+        {/* ==================== TAB 2: PERSONAL MISTAKE DECK ==================== */}
+        {tab === 'mistakes' && (
+          <MistakeDeckTab
+            onOpenLlm={(pkt) => setLlmPacket(pkt)}
+            onStatsChange={(due) => setMistakeDueCount(due)}
+          />
+        )}
+
+        {/* ==================== TAB 3: CHINITSU MULTI-WAIT ==================== */}
         {tab === 'chinitsu' && chProb && (
           <div className="bg-[#0b231b]/95 border border-emerald-700/60 rounded-2xl p-6 space-y-5 shadow-2xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3 text-xs">
