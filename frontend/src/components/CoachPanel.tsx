@@ -228,10 +228,10 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
           disabled={!state || exportingLlm}
           onClick={onExportLlm}
           className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 shadow cursor-pointer"
-          title="将当前局面 + Rust 精确牌效安全度 + Mortal Q值打包成 RDMP 协议，一键发给 Claude / GPT / DeepSeek 解读"
+          title="直连 LLM 流式解读当前局面与 Mortal Q值（也支持一键复制 RDMP 协议）"
         >
           <MessageSquareText className="w-3.5 h-3.5" />
-          {exportingLlm ? '正在打包局面协议…' : '复制局面给 LLM 解读 (RDMP)'}
+          {exportingLlm ? '正在准备局面数据…' : 'AI 教练直连解读（流式）'}
         </button>
         <button
           type="button"

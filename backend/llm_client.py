@@ -73,6 +73,13 @@ COACH_SYSTEM_PROMPT = """你是天凤凤凰桌十段 / 雀魂魂天级别的日�
    - **③ 一句话实战口诀**：提炼一条下次遇到同类局面能直接套用的判断原则。
 4. 若玩家给出了追问，针对追问直接展开解答。"""
 
+MATCH_SUMMARY_SYSTEM_PROMPT = """你是天凤凤凰桌十段 / 雀魂魂天级别的日麻主教练。下面是一整场实战牌谱经由 Mortal / Akochan 逐手复盘后的统计与最关键的若干手恶手/疑问手摘要（均由本地 Rust 引擎精确核验，绝不编造不存在的牌）。
+
+请用简体中文输出一份结构清晰、犀利实用的**整局复盘诊断报告**（约 450~700 字）：
+1. **整局画像**：结合最终顺位、一致率、综合评分与恶手分布，一句话定性本局的整体风格与得失；
+2. **最伤分的 2~3 个关键节点拆解**：直接点名局数与巡目（如「东三局 第9巡」），讲清玩家实战选择与 AI 推荐的本质差距（牌效 / 立直判断 / 副露节奏 / 对立直押引 / 顺位意识）；
+3. **下一局立即可执行的 2 条涨分行动清单**：给出具体、可落地的实战口诀。"""
+
 
 def _build_ssl_context() -> ssl.SSLContext:
     try:
@@ -238,6 +245,7 @@ async def stream_llm_explanation(
     rdmp_prompt: str,
     extra_question: Optional[str] = None,
     divergence_context: Optional[str] = None,
+    system_prompt: Optional[str] = None,
 ) -> AsyncIterator[str]:
     """Stream SSE `data: {...}\\n\\n` frames from the configured OpenAI-compatible LLM."""
     raw = _load_raw_settings()
@@ -248,7 +256,7 @@ async def stream_llm_explanation(
     preset = PROVIDER_PRESETS.get(str(raw.get("provider", "custom")), PROVIDER_PRESETS["custom"])
 
     if not base_url or not model or (preset.get("requires_key", True) and not api_key):
-        yield f"data: {json.dumps({'type': 'error', 'error': '尚未配置 LLM 接口或 API Key，请先在上方完成设置。'}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type': 'error', 'error': '尚未配置 LLM 接口或 API Key，请先在上方点击「接口设置」完成配置。'}, ensure_ascii=False)}\n\n"
         return
 
     user_parts = [rdmp_prompt.strip()]
@@ -257,6 +265,7 @@ async def stream_llm_explanation(
     if extra_question and extra_question.strip():
         user_parts.append(f"\n---\n【玩家追问】\n{extra_question.strip()}")
     user_content = "\n".join(user_parts)
+    sys_msg = system_prompt or COACH_SYSTEM_PROMPT
 
     q: queue.Queue[Optional[dict[str, Any]]] = queue.Queue()
 
@@ -267,7 +276,7 @@ async def stream_llm_explanation(
             body={
                 "model": model,
                 "messages": [
-                    {"role": "system", "content": COACH_SYSTEM_PROMPT},
+                    {"role": "system", "content": sys_msg},
                     {"role": "user", "content": user_content},
                 ],
                 "temperature": temperature,

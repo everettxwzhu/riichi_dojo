@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  Bot,
   Brain,
   Calculator,
   Cpu,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api, gameWsUrl } from './api';
 import { CoachPanel } from './components/CoachPanel';
+import { LlmSettingsModal } from './components/LlmSettingsModal';
 import { LlmShareModal } from './components/LlmShareModal';
 import { LobbyPage, type StartMatchOptions } from './components/LobbyPage';
 import { MahjongTable } from './components/MahjongTable';
@@ -35,6 +37,9 @@ export default function App() {
   const [liveLlmPacket, setLiveLlmPacket] = useState<RdmpPacket | null>(null);
   const [exportingLiveLlm, setExportingLiveLlm] = useState(false);
   const [showModels, setShowModels] = useState(false);
+  const [showLlmSettings, setShowLlmSettings] = useState(false);
+  const [llmConfigured, setLlmConfigured] = useState(false);
+  const [llmModelName, setLlmModelName] = useState('');
   const [reviewReplayId, setReviewReplayId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
@@ -53,6 +58,13 @@ export default function App() {
 
   useEffect(() => {
     loadEngines();
+    api
+      .getLlmSettings()
+      .then((s) => {
+        setLlmConfigured(s.configured);
+        setLlmModelName(s.model || '');
+      })
+      .catch(() => {});
     return () => {
       wsRef.current?.close();
     };
@@ -421,6 +433,20 @@ export default function App() {
             <div className="flex items-center gap-2 text-xs">
               <button
                 type="button"
+                onClick={() => setShowLlmSettings(true)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                  llmConfigured
+                    ? 'bg-emerald-950/60 hover:bg-emerald-900/60 border-emerald-500/45 text-emerald-100'
+                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-200'
+                }`}
+                title="配置直连 LLM 教练（DeepSeek / Gemini / OpenAI / Ollama）"
+              >
+                <Bot className="w-3.5 h-3.5 text-amber-300" />
+                <span>{llmConfigured ? `LLM · ${llmModelName}` : '配置 LLM 教练'}</span>
+                {llmConfigured && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowModels(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
               >
@@ -544,6 +570,16 @@ export default function App() {
           engines={engines}
           onClose={() => setShowModels(false)}
           onRefreshEngines={loadEngines}
+        />
+      )}
+
+      {showLlmSettings && (
+        <LlmSettingsModal
+          onClose={() => setShowLlmSettings(false)}
+          onSaved={(s) => {
+            setLlmConfigured(s.configured);
+            setLlmModelName(s.model || '');
+          }}
         />
       )}
     </div>

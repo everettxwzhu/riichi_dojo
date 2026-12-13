@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BookmarkPlus,
+  Bot,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -11,10 +12,13 @@ import {
   EyeOff,
   GitBranch,
   GitCompare,
+  Loader2,
   Play,
+  Settings,
   SkipBack,
   SkipForward,
   Sparkles,
+  Square,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -23,12 +27,14 @@ import type {
   DivergenceItem,
   DivergenceReport,
   EngineInfo,
+  LlmSettingsPublic,
   RdmpPacket,
   ReplayData,
   ReplayMeta,
   ReviewDecisionPoint,
   ReviewReport,
 } from '../types';
+import { LlmSettingsModal } from './LlmSettingsModal';
 import { LlmShareModal } from './LlmShareModal';
 import { MahjongTable } from './MahjongTable';
 import { TileSvg } from './TileSvg';
@@ -98,6 +104,27 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
   const [exportingLlm, setExportingLlm] = useState(false);
   const [takingOver, setTakingOver] = useState(false);
 
+  // Direct inline streaming LLM coach (per-hand + whole-match summary)
+  const [llmSettings, setLlmSettings] = useState<LlmSettingsPublic | null>(null);
+  const [showLlmSettings, setShowLlmSettings] = useState(false);
+  const [inlineHandText, setInlineHandText] = useState<Record<string, string>>({});
+  const [inlineHandStreamingKey, setInlineHandStreamingKey] = useState<string | null>(null);
+  const [inlineHandError, setInlineHandError] = useState('');
+  const inlineHandAbortRef = useRef<AbortController | null>(null);
+
+  const [summaryText, setSummaryText] = useState('');
+  const [summaryStreaming, setSummaryStreaming] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+  const summaryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    api.getLlmSettings().then(setLlmSettings).catch(() => {});
+    return () => {
+      inlineHandAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
+    };
+  }, []);
+
   const refreshReplays = useCallback(async (pickId?: string) => {
     const list = await api.listReplays();
     setReplays(list);
@@ -118,6 +145,13 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
     setDivergenceReport(null);
     setSavedFrameSet(new Set());
     setAnalyzeError('');
+    setSummaryText('');
+    setSummaryError('');
+    setInlineHandError('');
+    summaryAbortRef.current?.abort();
+    inlineHandAbortRef.current?.abort();
+    setSummaryStreaming(false);
+    setInlineHandStreamingKey(null);
     api
       .getReplay(selectedId)
       .then((data) => {
@@ -253,6 +287,118 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       setAnalyzeError(`生成 LLM 局面协议失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setExportingLlm(false);
+    }
+  };
+
+  const streamSseInto = async (
+    url: string,
+    body: Record<string, unknown>,
+    ctrl: AbortController,
+    onDelta: (chunk: string) => void,
+    onErr: (msg: string) => void,
+  ) => {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+        try {
+          const ev = JSON.parse(payload);
+          if (ev.type === 'delta' && ev.text) onDelta(String(ev.text));
+          else if (ev.type === 'error') onErr(String(ev.error || '解读失败'));
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  const inlineHandKey = selectedId ? `${selectedId}|${frameIdx}|${reviewEngineId}|${perspectiveSeat}` : '';
+
+  const handleInlineExplainHand = async () => {
+    if (!selectedId || !currentFrame) return;
+    if (!llmSettings?.configured) {
+      setShowLlmSettings(true);
+      return;
+    }
+    inlineHandAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    inlineHandAbortRef.current = ctrl;
+    const key = inlineHandKey;
+    setInlineHandStreamingKey(key);
+    setInlineHandError('');
+    setInlineHandText((prev) => ({ ...prev, [key]: '' }));
+    try {
+      const pkt = await api.getReplayLlmPacket(selectedId, {
+        frame_index: frameIdx,
+        player_id: perspectiveSeat,
+        engine_id: reviewEngineId,
+        engine_name: report?.engine_name,
+        candidates: currentDecision?.candidates,
+        actual_label: currentDecision?.actual_label,
+        actual_action_key: currentDecision?.actual_action_key,
+        severity: currentDecision?.severity,
+      });
+      await streamSseInto(
+        '/api/llm/explain',
+        { rdmp_prompt: pkt.prompt_markdown },
+        ctrl,
+        (chunk) => setInlineHandText((prev) => ({ ...prev, [key]: (prev[key] || '') + chunk })),
+        (err) => setInlineHandError(err),
+      );
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') {
+        setInlineHandError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      setInlineHandStreamingKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
+  const handleStreamMatchSummary = async () => {
+    if (!selectedId || !report) return;
+    if (!llmSettings?.configured) {
+      setShowLlmSettings(true);
+      return;
+    }
+    summaryAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    summaryAbortRef.current = ctrl;
+    setSummaryStreaming(true);
+    setSummaryError('');
+    setSummaryText('');
+    try {
+      await streamSseInto(
+        `/api/replays/${encodeURIComponent(selectedId)}/llm-summary`,
+        { report, player_id: report.player_id },
+        ctrl,
+        (chunk) => setSummaryText((prev) => prev + chunk),
+        (err) => setSummaryError(err),
+      );
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') {
+        setSummaryError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      setSummaryStreaming(false);
     }
   };
 
@@ -452,10 +598,10 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                   disabled={exportingLlm}
                   onClick={() => handleExportLlm()}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/90 hover:bg-amber-400 disabled:opacity-40 text-stone-950 font-bold whitespace-nowrap cursor-pointer"
-                  title="把当前巡的牌效、安全度与 Mortal Q值打包成 RDMP 协议，发给 LLM 深度解读"
+                  title="直连 LLM 流式解读当前巡 Mortal 选择（也支持追问与复制 RDMP 协议）"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  {exportingLlm ? '打包中…' : 'LLM 解读'}
+                  {exportingLlm ? '准备中…' : 'AI 教练直连解读'}
                 </button>
                 {onTakeover && (
                   <button
@@ -583,16 +729,31 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
       <aside className="w-[310px] lg:w-[350px] shrink-0 h-full bg-[#101816] border-l border-emerald-900/60 flex flex-col text-stone-100">
         {/* Replay Picker & Engine Controls */}
         <div className="p-3.5 border-b border-white/10 space-y-2.5 bg-black/20">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1.5">
             <span className="font-bold text-sm">牌谱与 AI 复盘</span>
-            <button
-              type="button"
-              onClick={() => setShowImport(true)}
-              className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 cursor-pointer"
-            >
-              <Upload className="w-3 h-3" />
-              导入 MJAI
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowLlmSettings(true)}
+                className={`inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded border cursor-pointer ${
+                  llmSettings?.configured
+                    ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-200'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
+                }`}
+                title="配置直连 LLM 教练（DeepSeek / Gemini / OpenAI / Ollama）"
+              >
+                <Settings className="w-3 h-3" />
+                {llmSettings?.configured ? 'LLM 已连' : '配 LLM'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowImport(true)}
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-stone-300 cursor-pointer"
+              >
+                <Upload className="w-3 h-3" />
+                导入
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -935,6 +1096,53 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                 </div>
               </div>
 
+              {/* Direct Streaming LLM Whole-Match Post-Game Coaching Summary */}
+              <div className="bg-[#11201c] border border-amber-500/40 rounded-xl p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-200">
+                    <Bot className="w-3.5 h-3.5 text-amber-400" />
+                    AI 教练整局复盘总评
+                  </span>
+                  {summaryStreaming ? (
+                    <button
+                      type="button"
+                      onClick={() => summaryAbortRef.current?.abort()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-[10px] font-bold text-white cursor-pointer"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      停止
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleStreamMatchSummary}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-[11px] font-bold text-stone-950 cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      {summaryText ? '重新总评' : llmSettings?.configured ? '一键流式总评' : '配置 LLM 后总评'}
+                    </button>
+                  )}
+                </div>
+                {summaryError && (
+                  <div className="text-[11px] text-red-300 bg-red-950/50 border border-red-500/40 rounded px-2 py-1">
+                    {summaryError}
+                  </div>
+                )}
+                {(summaryText || summaryStreaming) && (
+                  <div className="text-[11.5px] text-stone-200 leading-relaxed whitespace-pre-wrap bg-black/30 rounded-lg p-2.5 max-h-[240px] overflow-y-auto border border-white/5">
+                    {summaryText || (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        正在汇总本局关键恶手并流式生成总评…
+                      </span>
+                    )}
+                    {summaryStreaming && summaryText && (
+                      <span className="inline-block w-1.5 h-3.5 bg-amber-400 animate-pulse ml-0.5 align-middle" />
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Current Frame Detailed Comparison */}
               {currentDecision ? (
                 <div className="bg-[#15241f] border border-emerald-500/40 rounded-xl p-3 space-y-2.5">
@@ -1007,17 +1215,27 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                     })}
                   </div>
 
-                  {/* Quick Actions on Decision Card: LLM Direct Explain + What-If Takeover + Save Mistake */}
+                  {/* Quick Actions on Decision Card: Inline Streaming LLM + Modal Follow-up + Takeover + Save Mistake */}
                   <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/10">
-                    <button
-                      type="button"
-                      disabled={exportingLlm}
-                      onClick={() => handleExportLlm()}
-                      className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-stone-950 cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {exportingLlm ? '打包中…' : 'AI 教练解读'}
-                    </button>
+                    {inlineHandStreamingKey === inlineHandKey ? (
+                      <button
+                        type="button"
+                        onClick={() => inlineHandAbortRef.current?.abort()}
+                        className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        停止流式解读
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleInlineExplainHand}
+                        className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 cursor-pointer"
+                      >
+                        <Bot className="w-3.5 h-3.5" />
+                        {inlineHandText[inlineHandKey] ? '重新解读本手' : '流式解读本手'}
+                      </button>
+                    )}
                     {onTakeover ? (
                       <button
                         type="button"
@@ -1030,28 +1248,68 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                       </button>
                     ) : null}
                   </div>
-                  <button
-                    type="button"
-                    disabled={savedFrameSet.has(currentDecision.frame_index)}
-                    onClick={() => handleSaveFrameToMistakes(currentDecision.frame_index)}
-                    className={`w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                      savedFrameSet.has(currentDecision.frame_index)
-                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
-                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-200'
-                    }`}
-                  >
-                    {savedFrameSet.has(currentDecision.frame_index) ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        已收入个人错题本
-                      </>
-                    ) : (
-                      <>
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        手动收入个人错题本
-                      </>
-                    )}
-                  </button>
+
+                  {/* Inline Streaming Explanation Drawer (read right beside the board!) */}
+                  {(inlineHandText[inlineHandKey] || inlineHandStreamingKey === inlineHandKey || inlineHandError) && (
+                    <div className="bg-black/40 border border-amber-500/35 rounded-lg p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-amber-300 font-bold">
+                        <span>AI 教练本手解读（{llmSettings?.model || 'LLM'}）</span>
+                        <button
+                          type="button"
+                          onClick={() => handleExportLlm()}
+                          className="text-emerald-300 hover:underline cursor-pointer font-normal"
+                        >
+                          弹窗追问 / 复制 RDMP ↗
+                        </button>
+                      </div>
+                      {inlineHandError && <div className="text-[11px] text-red-300">{inlineHandError}</div>}
+                      <div className="text-[11.5px] text-stone-200 leading-relaxed whitespace-pre-wrap max-h-[220px] overflow-y-auto">
+                        {inlineHandText[inlineHandKey] || (
+                          <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            正在流式拆解 Mortal 决策…
+                          </span>
+                        )}
+                        {inlineHandStreamingKey === inlineHandKey && inlineHandText[inlineHandKey] && (
+                          <span className="inline-block w-1.5 h-3.5 bg-emerald-400 animate-pulse ml-0.5 align-middle" />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={exportingLlm}
+                      onClick={() => handleExportLlm()}
+                      className="inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3 text-amber-300" />
+                      追问 / 复制 RDMP
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savedFrameSet.has(currentDecision.frame_index)}
+                      onClick={() => handleSaveFrameToMistakes(currentDecision.frame_index)}
+                      className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                        savedFrameSet.has(currentDecision.frame_index)
+                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-200'
+                      }`}
+                    >
+                      {savedFrameSet.has(currentDecision.frame_index) ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          已收错题本
+                        </>
+                      ) : (
+                        <>
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          收入错题本
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="text-xs text-stone-400 bg-black/25 border border-white/10 rounded-lg p-2.5">
@@ -1174,7 +1432,14 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
           onClose={() => {
             setLlmPacket(null);
             setLlmDivergenceCtx(undefined);
+            api.getLlmSettings().then(setLlmSettings).catch(() => {});
           }}
+        />
+      )}
+      {showLlmSettings && (
+        <LlmSettingsModal
+          onClose={() => setShowLlmSettings(false)}
+          onSaved={(s) => setLlmSettings(s)}
         />
       )}
     </div>

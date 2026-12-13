@@ -29,12 +29,13 @@ from backend.external_sync import (
 )
 from backend.game_manager import GameManager, mask_event_for_player
 from backend.llm_client import (
+    MATCH_SUMMARY_SYSTEM_PROMPT,
     get_public_llm_settings,
     save_llm_settings,
     stream_llm_explanation,
     test_llm_connection,
 )
-from backend.llm_protocol import build_rdmp_packet
+from backend.llm_protocol import build_rdmp_packet, format_mpsz_compact
 from backend.mistake_deck import (
     add_card_from_training,
     answer_mistake_card,
@@ -415,6 +416,106 @@ async def get_replay_llm_packet(replay_id: str, req: ReplayLlmPacketRequest) -> 
         severity=req.severity,
         source_label=f"牌谱复盘({replay_id})",
         turn_in_kyoku=int(frame.get("turn_in_kyoku", 1)),
+    )
+
+
+class ReplaySummaryLlmRequest(BaseModel):
+    report: dict[str, Any]
+    player_id: int = 0
+    extra_question: Optional[str] = None
+
+
+@app.post("/api/replays/{replay_id}/llm-summary")
+async def stream_replay_llm_summary(replay_id: str, req: ReplaySummaryLlmRequest) -> StreamingResponse:
+    """Stream a holistic post-match coaching summary across the match's top mistakes/blunders."""
+    raw = load_replay_raw(replay_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="牌谱不存在")
+
+    reconstructed = reconstruct_replay_frames(raw)
+    frames_by_idx = {int(f["frame_index"]): f for f in (reconstructed.get("frames") or [])}
+    rep = req.report
+    pid = req.player_id
+    names = raw.get("names") or ["东家", "南家", "西家", "北家"]
+    final_scores = raw.get("final_scores") or [25000, 25000, 25000, 25000]
+    ranks = raw.get("ranks") or [1, 2, 3, 4]
+    mode_zh = {"4p-red-half": "四麻半庄战", "4p-red-east": "四麻东风战", "4p-red-single": "四麻一局战"}.get(
+        str(raw.get("mode", "4p-red-half")), "四麻对局"
+    )
+
+    decisions = list(rep.get("decisions") or [])
+    bad_hands = [d for d in decisions if not d.get("is_match")]
+    bad_hands.sort(
+        key=lambda d: (
+            0 if d.get("severity") == "blunder" else (1 if d.get("severity") == "mistake" else 2),
+            -float(d.get("ev_diff", 0.0)),
+        )
+    )
+    top_bad = bad_hands[:6]
+
+    lines = [
+        f"# 整局实战复盘数据包（{mode_zh} · 共 {raw.get('kyoku_count', 1)} 局）",
+        f"- 分析对象：{names[pid] if 0 <= pid < len(names) else f'座位{pid+1}'} | 终局顺位：第 {ranks[pid] if 0 <= pid < len(ranks) else '?'} 位（{final_scores[pid] if 0 <= pid < len(final_scores) else 25000} 点）",
+        f"- 复盘引擎：{rep.get('engine_name', 'Mortal')}",
+        f"- 整体表现：共评估 {rep.get('total_decisions', len(decisions))} 手 | 一致率 **{rep.get('match_rate', 0)}%** | 综合评分 **{rep.get('rating', 0)}** | 恶手 {rep.get('blunders_count', 0)} 手 | 疑问手 {rep.get('mistakes_count', 0)} 手",
+        "",
+        "## 本局最伤分的关键失误（按严重度排序）",
+    ]
+    if not top_bad:
+        lines.append("本局与 AI 几乎完全一致，没有明显恶手！请从高阶细节角度给予肯定与精进建议。")
+    else:
+        for i, d in enumerate(top_bad, start=1):
+            fidx = int(d.get("frame_index", 0))
+            fr = frames_by_idx.get(fidx)
+            hand_str = ""
+            ctx_str = ""
+            if fr:
+                players = fr.get("players") or []
+                me = next((p for p in players if int(p["seat"]) == pid), None)
+                if me:
+                    tiles = [t["pai"] for t in (me.get("hand") or [])]
+                    if me.get("drawn_tile"):
+                        tiles.append(me["drawn_tile"]["pai"])
+                    hand_str = format_mpsz_compact(tiles)
+                    melds = me.get("melds") or []
+                    if melds:
+                        hand_str += " | 副露:" + ",".join(f"{m['type']}({''.join(m['tiles'])})" for m in melds)
+                opp_riichi = [
+                    p["name"] for p in players if int(p["seat"]) != pid and p.get("is_riichi")
+                ]
+                scores_s = "/".join(str(p.get("score", 25000)) for p in players)
+                ctx_str = (
+                    f"四家点数[{scores_s}]，余{fr.get('remaining_tiles', '?')}枚，"
+                    f"宝牌指示{','.join(fr.get('dora_indicators') or [])}"
+                    + (f"，对手立直：{','.join(opp_riichi)}" if opp_riichi else "")
+                )
+            cands = d.get("candidates") or []
+            top2 = " / ".join(
+                f"{c.get('label')}({round(float(c.get('prob', 0))*100)}%)" for c in cands[:3]
+            )
+            sev_zh = {"blunder": "恶手", "mistake": "疑问手", "inaccuracy": "缓手"}.get(
+                str(d.get("severity", "mistake")), "分歧"
+            )
+            lines.append(
+                f"{i}. **{d.get('kyoku_label')} 第{d.get('turn_in_kyoku')}巡**【{sev_zh}，Δ={d.get('ev_diff', 0)}】\n"
+                f"   - 场况：{ctx_str}\n"
+                f"   - 手牌：`{hand_str}`\n"
+                f"   - 实战：**{d.get('actual_label')}** vs AI 首选：**{d.get('best_label')}**（候选：{top2}）"
+            )
+
+    summary_prompt = "\n".join(lines)
+    return StreamingResponse(
+        stream_llm_explanation(
+            rdmp_prompt=summary_prompt,
+            extra_question=req.extra_question,
+            system_prompt=MATCH_SUMMARY_SYSTEM_PROMPT,
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
