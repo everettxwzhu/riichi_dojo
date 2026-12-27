@@ -22,7 +22,10 @@ from pydantic import BaseModel, Field
 from riichi_engine import ActionType, RuleConfig
 
 from backend.engines.akochan_engine import AKOCHAN_PRESETS, probe_akochan
+from backend.engines.epsilon_engine import probe_epsilon
+from backend.engines.mikiri_engine import MIKIRI_PRESETS, probe_mikiri
 from backend.engines.mortal_engine import MORTAL_PERSONAS, discover_mortal_models, probe_mortal, split_mortal_engine_id
+from backend.engines.pxr_engine import probe_pxr
 from backend.engines.registry import create_seat_engine, get_engine_display_name
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -248,20 +251,20 @@ def compute_projected_league_pts(
 
 PRO_NPC_TEMPLATES: list[dict[str, str]] = [
     {"id": "npc_01", "name": "陈默", "style_tag": "王道均衡", "engine_id": "mortal_v4_582k"},
-    {"id": "npc_02", "name": "林骁", "style_tag": "鸣牌速攻", "engine_id": "mortal_v4_582k@speed_call"},
-    {"id": "npc_03", "name": "陆知行", "style_tag": "门清重炮", "engine_id": "mortal_v4_298k@menzen_cannon"},
-    {"id": "npc_04", "name": "周烈", "style_tag": "乱战激进", "engine_id": "mortal@chaos_aggro"},
-    {"id": "npc_05", "name": "沈清河", "style_tag": "铁壁避四", "engine_id": "mortal_v3_tenhou@iron_defense"},
-    {"id": "npc_06", "name": "苏晚晴", "style_tag": "默听暗杀", "engine_id": "mortal_v4_298k@dama_sniper"},
+    {"id": "npc_02", "name": "林骁", "style_tag": "天凤避四", "engine_id": "mikiri_c"},
+    {"id": "npc_03", "name": "陆知行", "style_tag": "注意力派", "engine_id": "pxr_7m"},
+    {"id": "npc_04", "name": "周烈", "style_tag": "纯自博弈", "engine_id": "epsilon_prism"},
+    {"id": "npc_05", "name": "沈清河", "style_tag": "鸣牌速攻", "engine_id": "mortal_v4_582k@speed_call"},
+    {"id": "npc_06", "name": "苏晚晴", "style_tag": "半庄特化", "engine_id": "mikiri_h"},
     {"id": "npc_07", "name": "顾明远", "style_tag": "最高位10-30", "engine_id": "akochan_saikouisen"},
-    {"id": "npc_08", "name": "许嘉宁", "style_tag": "雀魂玉间", "engine_id": "akochan_majsoul"},
-    {"id": "npc_09", "name": "叶青锋", "style_tag": "副露快攻", "engine_id": "akochan_furo_speed"},
+    {"id": "npc_08", "name": "许嘉宁", "style_tag": "门清重炮", "engine_id": "mortal_v4_298k@menzen_cannon"},
+    {"id": "npc_09", "name": "叶青锋", "style_tag": "争一强攻", "engine_id": "mikiri_a"},
     {"id": "npc_10", "name": "赵磐石", "style_tag": "铁壁低铳", "engine_id": "akochan_iron_wall"},
-    {"id": "npc_11", "name": "韩震宇", "style_tag": "门清重炮", "engine_id": "akochan_menzen_cannon"},
-    {"id": "npc_12", "name": "唐锦书", "style_tag": "均衡强训", "engine_id": "mortal"},
-    {"id": "npc_13", "name": "江阔", "style_tag": "争一激进", "engine_id": "akochan_top"},
-    {"id": "npc_14", "name": "宋轻舟", "style_tag": "速攻奇袭", "engine_id": "mortal_v3_tenhou@speed_call"},
-    {"id": "npc_15", "name": "程安澜", "style_tag": "天凤避四", "engine_id": "akochan"},
+    {"id": "npc_11", "name": "韩震宇", "style_tag": "乱战激进", "engine_id": "mortal@chaos_aggro"},
+    {"id": "npc_12", "name": "唐锦书", "style_tag": "均衡标准", "engine_id": "mikiri_b"},
+    {"id": "npc_13", "name": "江阔", "style_tag": "副露快攻", "engine_id": "akochan_furo_speed"},
+    {"id": "npc_14", "name": "宋轻舟", "style_tag": "默听暗杀", "engine_id": "mortal_v4_298k@dama_sniper"},
+    {"id": "npc_15", "name": "程安澜", "style_tag": "雀魂玉间", "engine_id": "akochan_majsoul"},
 ]
 
 
@@ -431,6 +434,37 @@ def list_league_model_options() -> list[dict[str, Any]]:
                 "description": f"{m['name']} + {p_cfg['description']}",
             })
 
+    for pid, preset in MIKIRI_PRESETS.items():
+        mk_ok, _ = probe_mikiri(pid)
+        if mk_ok:
+            options.append({
+                "engine_id": pid,
+                "family": "mikiri",
+                "name": preset["name"],
+                "style_tag": preset["tag"],
+                "description": preset["description"],
+            })
+
+    pxr_ok, _ = probe_pxr()
+    if pxr_ok:
+        options.append({
+            "engine_id": "pxr_7m",
+            "family": "pxr",
+            "name": "PxR-7M v1.2（注意力架构）",
+            "style_tag": "注意力派",
+            "description": "Player×River 交叉注意力网络（7M 参数），读取四家牌河时序与对局攻防形态。",
+        })
+
+    eps_ok, _ = probe_epsilon()
+    if eps_ok:
+        options.append({
+            "engine_id": "epsilon_prism",
+            "family": "epsilon",
+            "name": "Epsilon-Prism v760（纯自博弈）",
+            "style_tag": "纯自博弈",
+            "description": "4860 万半庄纯自博弈强化学习模型（PRISM 顺位价值头），棋风独立于人类牌谱。",
+        })
+
     ako_ok, _ = probe_akochan()
     if ako_ok:
         for pid, preset in AKOCHAN_PRESETS.items():
@@ -456,10 +490,11 @@ def _resolve_valid_model_id(preferred: str, available_ids: list[str]) -> str:
             if cand in available_ids:
                 return cand
             return first_mortal
-    if preferred.startswith("akochan"):
-        first_ako = next((eid for eid in available_ids if eid.startswith("akochan")), None)
-        if first_ako:
-            return first_ako
+    for prefix in ("mikiri", "pxr", "epsilon", "akochan"):
+        if preferred.startswith(prefix):
+            first_match = next((eid for eid in available_ids if eid.startswith(prefix)), None)
+            if first_match:
+                return first_match
     return available_ids[0] if available_ids else "mortal"
 
 

@@ -402,7 +402,7 @@ async def run_ai_review(
         f["event_index"]: f for f in reconstructed["frames"]
     }
 
-    if not (engine_id.startswith("mortal") or engine_id.startswith("akochan")):
+    if not engine_id.startswith(("mortal", "akochan", "mikiri", "epsilon")):
         engine_id = "mortal"
     engine = create_seat_engine(engine_id, player_id=pid, game_mode=mode)
 
@@ -479,8 +479,9 @@ async def run_ai_review(
             ev_diff = 0.0
             if not is_match:
                 if best.q_value is not None:
-                    aq = actual_cand.q_value if (actual_cand and actual_cand.q_value is not None) else (best.q_value - 1.5)
-                    ev_diff = round(max(0.0, best.q_value - aq), 3)
+                    missing_penalty = 5.0 if engine_id.startswith("mikiri") else (0.015 if engine_id.startswith("epsilon") else 1.5)
+                    aq = actual_cand.q_value if (actual_cand and actual_cand.q_value is not None) else (best.q_value - missing_penalty)
+                    ev_diff = round(max(0.0, best.q_value - aq), 4 if engine_id.startswith("epsilon") else 3)
                 elif best.ev is not None:
                     aev = actual_cand.ev if (actual_cand and actual_cand.ev is not None) else (best.ev - 8.0)
                     ev_diff = round(max(0.0, best.ev - aev), 2)
@@ -495,6 +496,22 @@ async def run_ai_review(
                 if ev_diff >= 0.65:
                     severity = "blunder"
                 elif ev_diff >= 0.25:
+                    severity = "mistake"
+                else:
+                    severity = "inaccuracy"
+            elif engine_id.startswith("mikiri"):
+                # Mikiri raw logits span a wide unscaled range; calibrate against Mortal severity rates
+                if ev_diff >= 4.5:
+                    severity = "blunder"
+                elif ev_diff >= 2.0:
+                    severity = "mistake"
+                else:
+                    severity = "inaccuracy"
+            elif engine_id.startswith("epsilon"):
+                # Epsilon-Prism per-move PRISM value deltas are typically 0.001..0.02
+                if ev_diff >= 0.008:
+                    severity = "blunder"
+                elif ev_diff >= 0.003:
                     severity = "mistake"
                 else:
                     severity = "inaccuracy"

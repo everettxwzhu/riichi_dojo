@@ -14,8 +14,13 @@ frontend/.vite/
 # Large pretrained AI weights & caches (downloadable in UI / setup.sh)
 models/*.pth
 models/*.onnx
+models/*.safetensors
+models/*.pt
 models/hf_cache/
 models/akochan_tactics/
+models/mikiri/
+models/pxr/
+models/epsilon/
 
 # Third-party cloned & compiled engines (reproducible via setup.sh)
 vendor/

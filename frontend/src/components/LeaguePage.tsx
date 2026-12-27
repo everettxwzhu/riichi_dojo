@@ -239,12 +239,18 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
     return () => clearInterval(timer);
   }, [anyBgRunning]);
 
-  const applyRosterPreset = (kind: 'all_star' | 'mortal_only' | 'akochan_only') => {
+  const applyRosterPreset = (kind: 'all_star' | 'new_gen_only' | 'mortal_only' | 'akochan_only') => {
     if (!overview) return;
     const mortals = overview.model_options.filter((m) => m.family === 'mortal');
     const akos = overview.model_options.filter((m) => m.family === 'akochan');
+    const newGens = overview.model_options.filter(
+      (m) => m.family === 'mikiri' || m.family === 'pxr' || m.family === 'epsilon',
+    );
     setCustomNpcs((prev) =>
       prev.map((npc, idx) => {
+        if (kind === 'new_gen_only' && newGens.length > 0) {
+          return { ...npc, engine_id: newGens[idx % newGens.length].engine_id };
+        }
         if (kind === 'mortal_only' && mortals.length > 0) {
           return { ...npc, engine_id: mortals[idx % mortals.length].engine_id };
         }
@@ -555,7 +561,7 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
               雀道职业个人联赛
             </h1>
             <p className="text-xs text-stone-300 leading-relaxed">
-              与有名有姓的职业 AI 选手同场竞技：融合 Mortal 六大推理层 Q 值/温度流派与 Akochan 八大深度战术配分，每轮均衡卓组抽签、全桌真实模型演算并实时结算 pt 滚榜！
+              与有名有姓的职业 AI 选手同场竞技：集结 Mortal 六流派、Miai/Mikiri 四风格、PxR 注意力网络、Epsilon-Prism 纯自博弈与 Akochan 战术模型，每轮均衡卓组抽签、全桌真实模型演算并实时结算 pt 滚榜。
             </p>
           </div>
 
@@ -1966,7 +1972,14 @@ export const LeaguePage: React.FC<LeaguePageProps> = ({ onStartRound, onOpenRevi
                     onClick={() => applyRosterPreset('all_star')}
                     className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-emerald-200 cursor-pointer"
                   >
-                    Mortal + Akochan 全明星
+                    五大家族全明星
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyRosterPreset('new_gen_only')}
+                    className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 cursor-pointer"
+                  >
+                    新开源阵列（Miai/PxR/Epsilon）
                   </button>
                   <button
                     type="button"

@@ -82,6 +82,8 @@ game_manager = GameManager()
 async def lifespan(app: FastAPI):
     yield
     await game_manager.close_all()
+    from backend.engines.epsilon_engine import _DAEMON
+    await _DAEMON.shutdown()
 
 
 app = FastAPI(title="雀道 Riichi Dojo", lifespan=lifespan)

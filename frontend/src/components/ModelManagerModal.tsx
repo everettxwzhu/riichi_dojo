@@ -49,6 +49,8 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
     await loadCatalog();
   };
 
+  const mikiriEngines = engines.filter((e) => e.kind === 'mikiri');
+  const nextGenEngines = engines.filter((e) => e.kind === 'pxr' || e.kind === 'epsilon');
   const akochanEngines = engines.filter((e) => e.kind === 'akochan');
 
   return (
@@ -135,9 +137,62 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
             </div>
           </section>
 
+          {/* Miai / Mikiri */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-amber-300">2. Miai / Mikiri v2613（纯自博弈 RL · 原生 C++ Accelerate）</h4>
+              <span className="text-[11px] text-stone-400">支持对局 · 实时指导 · 牌谱复盘 · 联赛</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {mikiriEngines.map((e) => (
+                <div key={e.id} className="bg-black/30 border border-white/10 rounded-xl p-3">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="font-bold text-xs text-white">{e.name}</span>
+                    {e.available ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <span className="text-[10px] text-amber-300 shrink-0">未就绪</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-stone-400 leading-relaxed">{e.description}</p>
+                  <div className="text-[10px] font-mono text-stone-500 mt-1.5">{e.detail}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* PxR-Mahjong & Epsilon-Prism */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-violet-300">3. PxR-Mahjong v1.2 & Epsilon-Prism v760（2026 新开源架构）</h4>
+              <span className="text-[11px] text-stone-400">Attention 架构 + 4860 万半庄纯自博弈</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {nextGenEngines.map((e) => (
+                <div key={e.id} className="bg-black/30 border border-white/10 rounded-xl p-3">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="font-bold text-xs text-white">{e.name}</span>
+                    {e.available ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : (
+                      <span className="text-[10px] text-amber-300 shrink-0">未就绪</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-stone-400 leading-relaxed">{e.description}</p>
+                  <div className="flex items-center justify-between gap-2 mt-1.5 text-[10px]">
+                    <span className="font-mono text-stone-500">{e.detail}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/5 text-stone-300 shrink-0">
+                      {e.supports_review ? '全模式 + 复盘' : '对局 / 指导 / 联赛'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
           {/* Akochan Presets */}
           <section className="space-y-2">
-            <h4 className="text-sm font-bold text-sky-300">2. Akochan 三套顺位战术预设（本地 C++ 已编译就绪）</h4>
+            <h4 className="text-sm font-bold text-sky-300">4. Akochan 顺位战术预设（本地 C++ 已编译就绪）</h4>
             <div className="grid grid-cols-3 gap-2">
               {akochanEngines.map((e) => (
                 <div key={e.id} className="bg-black/30 border border-white/10 rounded-xl p-3">
@@ -154,8 +209,8 @@ export const ModelManagerModal: React.FC<ModelManagerModalProps> = ({
           {/* Other ecosystem models note */}
           <section className="bg-black/25 border border-white/10 rounded-xl p-3.5 text-[11px] text-stone-400 space-y-1">
             <div className="font-semibold text-stone-200 text-xs">关于其他日麻 AI 模型</div>
-            <p>• <strong>开源可本地扩展</strong>：如 <strong>Kanachan</strong>（深度学习，走 MJAI 协议），后续按同样 MJAI 子进程接口即可挂入。</p>
-            <p>• <strong>闭源无本地权重</strong>：如 <strong>NAGA</strong>（各性格付费模型）、微软 <strong>Suphx</strong>、腾讯 <strong>LuckyJ</strong> 均未开源权重，无法本地离线运行。</p>
+            <p>• <strong>已本地接入</strong>：Mortal 多版本、Miai/Mikiri v2613（A/B/C/H）、PxR-Mahjong 7M v1.2、Epsilon-Prism v760 与 Akochan 多战术预设。</p>
+            <p>• <strong>闭源无本地权重</strong>：NAGA、微软 Suphx、腾讯 LuckyJ 均未公开权重，无法在本地离线推理。</p>
           </section>
         </div>
 

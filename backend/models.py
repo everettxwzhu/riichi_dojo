@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 class EngineInfo(BaseModel):
     id: str
     name: str
-    kind: Literal["builtin", "mortal", "akochan"]
+    kind: Literal["builtin", "mortal", "akochan", "mikiri", "pxr", "epsilon"]
     available: bool
     description: str
     supports_review: bool = True

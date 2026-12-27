@@ -163,6 +163,9 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({
   const akoTenhou = availSet.has('akochan') ? 'akochan' : 'balanced';
   const akoTop = availSet.has('akochan_top') ? 'akochan_top' : mortalId;
   const akoBal = availSet.has('akochan_balanced') ? 'akochan_balanced' : akoTenhou;
+  const mikiriC = availSet.has('mikiri_c') ? 'mikiri_c' : mortalId;
+  const pxrId = availSet.has('pxr_7m') ? 'pxr_7m' : akoTenhou;
+  const epsilonId = availSet.has('epsilon_prism') ? 'epsilon_prism' : akoTop;
 
   const [overview, setOverview] = useState<KSessionOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -197,10 +200,12 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({
     });
   }, [available, availSet, mortalId, akoTenhou, akoTop]);
 
-  const applyEnginePreset = (preset: 'mix' | 'all_mortal' | 'all_ako' | 'casual') => {
+  const applyEnginePreset = (preset: 'mix' | 'new_gen' | 'all_mortal' | 'all_ako' | 'casual') => {
     let seats: string[];
     if (preset === 'mix') {
       seats = ['human', mortalId, akoTenhou, akoTop];
+    } else if (preset === 'new_gen') {
+      seats = ['human', mikiriC, pxrId, epsilonId];
     } else if (preset === 'all_mortal') {
       seats = ['human', mortalId, mortalId, mortalId];
     } else if (preset === 'all_ako') {
@@ -858,6 +863,13 @@ export const KParlorPage: React.FC<KParlorPageProps> = ({
                 </select>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => applyEnginePreset('new_gen')}
+                  className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 cursor-pointer"
+                >
+                  新开源三雄
+                </button>
                 <button
                   type="button"
                   onClick={() => applyEnginePreset('mix')}

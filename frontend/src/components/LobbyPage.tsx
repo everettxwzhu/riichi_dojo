@@ -61,6 +61,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const akoTenhou = availSet.has('akochan') ? 'akochan' : 'balanced';
   const akoTop = availSet.has('akochan_top') ? 'akochan_top' : mortalId;
   const akoBal = availSet.has('akochan_balanced') ? 'akochan_balanced' : akoTenhou;
+  const mikiriC = availSet.has('mikiri_c') ? 'mikiri_c' : mortalId;
+  const pxrId = availSet.has('pxr_7m') ? 'pxr_7m' : akoTenhou;
+  const epsilonId = availSet.has('epsilon_prism') ? 'epsilon_prism' : akoTop;
 
   const [playMode, setPlayMode] = useState<PlayMode>('pure');
   const [ruleMode, setRuleMode] = useState<'4p-red-east' | '4p-red-half' | '4p-red-single'>('4p-red-half');
@@ -142,9 +145,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     }
   };
 
-  const applyPreset = (preset: 'mix' | 'all_mortal' | 'all_ako' | 'casual') => {
+  const applyPreset = (preset: 'mix' | 'new_gen' | 'all_mortal' | 'all_ako' | 'casual') => {
     if (preset === 'mix') {
       setSeatEngines([mortalId, mortalId, akoTenhou, akoTop]);
+    } else if (preset === 'new_gen') {
+      setSeatEngines([mikiriC, mikiriC, pxrId, epsilonId]);
     } else if (preset === 'all_mortal') {
       setSeatEngines([mortalId, mortalId, mortalId, mortalId]);
     } else if (preset === 'all_ako') {
@@ -178,8 +183,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     });
   };
 
-  const readyMortal = engines.filter((e) => e.kind === 'mortal' && e.available);
-  const readyAkochan = engines.filter((e) => e.kind === 'akochan' && e.available);
+  const readyAiEngines = engines.filter((e) => e.kind !== 'builtin' && e.available);
+  const readyFamilies = new Set(readyAiEngines.map((e) => e.kind)).size;
 
   return (
     <div className="flex-1 overflow-y-auto tenhou-felt">
@@ -198,7 +203,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 雀道 · 本地日麻大厅
               </h1>
               <p className="text-xs text-emerald-200/75 mt-0.5">
-                四麻赤宝牌 · 天凤标准规则 · Mortal 与 Akochan 本地多引擎对局与复盘
+                四麻赤宝牌 · 多规则对局 · Mortal / Miai / PxR / Epsilon / Akochan 多引擎指导与复盘
               </p>
             </div>
           </div>
@@ -234,7 +239,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#112a23] hover:bg-[#17382f] border border-emerald-600/40 text-emerald-100 cursor-pointer"
             >
               <Cpu className="w-4 h-4 text-emerald-400" />
-              模型库（Mortal ×{readyMortal.length} · Akochan ×{readyAkochan.length}）
+              模型库（{readyFamilies} 引擎 · {readyAiEngines.length} 配置就绪）
             </button>
             <button
               type="button"
@@ -496,7 +501,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             <div className="space-y-2.5 pt-1 border-t border-white/10">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-stone-400">对手引擎配置</span>
-                <div className="flex items-center gap-1.5 text-[11px]">
+                <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('new_gen')}
+                    className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 cursor-pointer"
+                  >
+                    新开源三雄
+                  </button>
                   <button
                     type="button"
                     onClick={() => applyPreset('mix')}

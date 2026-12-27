@@ -1,7 +1,7 @@
 export interface EngineInfo {
   id: string;
   name: string;
-  kind: 'builtin' | 'mortal' | 'akochan';
+  kind: 'builtin' | 'mortal' | 'akochan' | 'mikiri' | 'pxr' | 'epsilon';
   available: boolean;
   description: string;
   supports_review: boolean;
@@ -1021,7 +1021,7 @@ export interface LeagueRulesetMeta {
 
 export interface LeagueModelOption {
   engine_id: string;
-  family: 'mortal' | 'akochan';
+  family: 'mortal' | 'akochan' | 'mikiri' | 'pxr' | 'epsilon';
   name: string;
   style_tag: string;
   description: string;
