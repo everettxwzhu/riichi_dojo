@@ -205,7 +205,7 @@ export const MistakeDeckTab: React.FC<MistakeDeckTabProps> = ({ onOpenLlm, onSta
             {onlyDue ? '当前分类下没有到期待复习的错题！' : '错题本还是空的'}
           </div>
           <p className="text-xs text-stone-400 max-w-md mx-auto leading-relaxed">
-            去「牌谱复盘」对任意半庄或导入的天凤牌谱点一次「开始复盘」，所有恶手与疑问手会自动沉淀到这里；也可以在「实战特训」答错后一键收藏。
+            错题本仅支持手动收录：在「牌谱复盘」查看任意手决策时点击「收入错题本」，或在「实战何切」作答后点击「收入错题本」，即可收藏到这里进行间隔重复复习。
           </p>
         </div>
       ) : (

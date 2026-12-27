@@ -1097,13 +1097,6 @@ export const ReviewWorkspace: React.FC<ReviewWorkspaceProps> = ({
                   视角：{replay?.meta.names[report.player_id] || `座位${report.player_id + 1}`}
                 </span>
               </div>
-              {report.collected_mistakes && (report.collected_mistakes.added > 0 || report.collected_mistakes.updated > 0) && (
-                <div className="text-[11px] text-emerald-200 bg-emerald-950/45 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                  <span>
-                    已自动收入错题本（新增 {report.collected_mistakes.added} 题，库内共 {report.collected_mistakes.total} 题）
-                  </span>
-                </div>
-              )}
               {(report.engine_id !== reviewEngineId || report.player_id !== perspectiveSeat) && (
                 <div className="text-[11px] text-amber-200 bg-amber-950/40 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
                   已切换引擎或视角，请点上方「开始复盘」刷新结果。

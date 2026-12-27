@@ -344,7 +344,6 @@ export interface ReviewReport {
   blunders_count: number;
   rating: number;
   decisions: ReviewDecisionPoint[];
-  collected_mistakes?: { added: number; updated: number; total: number };
 }
 
 export interface DivergenceItem {

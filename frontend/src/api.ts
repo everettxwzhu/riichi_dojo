@@ -107,13 +107,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ jsonl, name, human_seat: humanSeat }),
     }),
-  analyzeReplay: (replayId: string, engineId: string, playerId: number, autoCollectMistakes = true) =>
+  analyzeReplay: (replayId: string, engineId: string, playerId: number) =>
     jsonFetch<ReviewReport>(`/api/replays/${encodeURIComponent(replayId)}/analyze`, {
       method: 'POST',
       body: JSON.stringify({
         engine_id: engineId,
         player_id: playerId,
-        auto_collect_mistakes: autoCollectMistakes,
       }),
     }),
   compareReplayEngines: (replayId: string, engineA: string, engineB: string, playerId?: number) =>
@@ -175,7 +174,7 @@ export const api = {
     const qstr = qs.toString();
     return jsonFetch<MistakeDeckResponse>(`/api/mistakes${qstr ? `?${qstr}` : ''}`);
   },
-  collectMistakesFromReplay: (replayId: string, report: ReviewReport, frameIndices?: number[]) =>
+  collectMistakesFromReplay: (replayId: string, report: ReviewReport, frameIndices: number[]) =>
     jsonFetch<{ added: number; updated: number; total: number }>('/api/mistakes/from-replay', {
       method: 'POST',
       body: JSON.stringify({ replay_id: replayId, report, frame_indices: frameIndices }),

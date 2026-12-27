@@ -332,7 +332,6 @@ async def import_replay(req: ImportReplayRequest) -> dict[str, Any]:
 class ReviewRequest(BaseModel):
     engine_id: str = "mortal"
     player_id: Optional[int] = None
-    auto_collect_mistakes: bool = True
 
 
 @app.post("/api/replays/{replay_id}/analyze")
@@ -342,12 +341,7 @@ async def analyze_replay(replay_id: str, req: ReviewRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="牌谱不存在")
     try:
         report = await run_ai_review(raw, engine_id=req.engine_id, player_id=req.player_id)
-        data = report.model_dump()
-        if req.auto_collect_mistakes:
-            reconstructed = reconstruct_replay_frames(raw)
-            cards = build_cards_from_replay_report(raw, reconstructed, data)
-            data["collected_mistakes"] = upsert_mistake_cards(cards)
-        return data
+        return report.model_dump()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"AI 复盘分析失败: {e}")
 
@@ -613,11 +607,13 @@ async def get_mistakes(
 class CollectFromReplayRequest(BaseModel):
     replay_id: str
     report: dict[str, Any]
-    frame_indices: Optional[list[int]] = None
+    frame_indices: list[int]
 
 
 @app.post("/api/mistakes/from-replay")
 async def collect_mistakes_from_replay(req: CollectFromReplayRequest) -> dict[str, Any]:
+    if not req.frame_indices:
+        raise HTTPException(status_code=400, detail="请指定要手动收入错题本的决策步")
     raw = load_replay_raw(req.replay_id)
     if raw is None:
         raise HTTPException(status_code=404, detail="牌谱不存在")
