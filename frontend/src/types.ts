@@ -632,49 +632,7 @@ export interface CareerGoalReport {
   action_plan: { title: string; detail: string; drill_tab: string }[];
 }
 
-export interface LinkedAccountSummary {
-  id: string;
-  platform: 'local' | 'majsoul' | 'tenhou';
-  source_type: 'local' | 'amae_koromo' | 'majsoul_client' | 'screenshot_ocr' | 'nodocchi' | 'tenhou_mjlog' | 'manual';
-  label: string;
-  nickname: string;
-  external_id: string;
-  level_label: string;
-  profile_url?: string;
-  parsed_mjlog_count?: number;
-  current_pt?: number | null;
-  rate_4p?: number | null;
-  enabled: boolean;
-  last_synced_at: string;
-  total_matches: number;
-  total_kyokus: number;
-  has_hand_stats: boolean;
-  avg_rank: number;
-  top_rate: number;
-  last_avoid_rate: number;
-  win_rate: number | null;
-  deal_in_rate: number | null;
-  riichi_rate: number | null;
-  call_rate: number | null;
-  room_counts?: Record<string, number> | null;
-  played_modes?: string[] | null;
-  manual_hand_overlay?: Record<string, number> | null;
-}
-
-export interface MajsoulSearchHit {
-  account_id: number;
-  nickname: string;
-  level_id: number;
-  level_label: string;
-  rank_id: string;
-  score: number;
-  latest_time: string;
-}
-
 export interface CareerStats {
-  scope: string;
-  include_local: boolean;
-  active_sources: string[];
   total_matches: number;
   hanchan_matches: number;
   east_matches: number;
@@ -729,15 +687,12 @@ export interface CareerStats {
   goal: CareerGoalConfig;
   goal_report: CareerGoalReport;
   rank_catalogs: { tenhou: RankCatalogItem[]; majsoul: RankCatalogItem[] };
-  accounts: LinkedAccountSummary[];
-  rank_trend: { rank: number; score: number; label: string; source: string; room: string; time: string }[];
+  rank_trend: { rank: number; score: number; label: string; source: 'local'; room: string; time: string }[];
   recent_matches: {
-    source: 'local' | 'majsoul' | 'tenhou';
-    account_id?: string;
+    source: 'local';
     account_label: string;
-    replay_id?: string;
+    replay_id: string;
     match_id: string;
-    external_url?: string;
     created_at: string;
     mode: string;
     room_label: string;

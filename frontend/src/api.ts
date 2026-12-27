@@ -252,14 +252,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ rule_preset: rulePreset }),
     }),
-  getCareerStats: (params?: { scope?: string; include_local?: boolean; account_ids?: string[] }) => {
-    const qs = new URLSearchParams();
-    if (params?.scope) qs.set('scope', params.scope);
-    if (params?.include_local !== undefined) qs.set('include_local', String(params.include_local));
-    if (params?.account_ids && params.account_ids.length > 0) qs.set('account_ids', params.account_ids.join(','));
-    const qstr = qs.toString();
-    return jsonFetch<CareerStats>(`/api/stats${qstr ? `?${qstr}` : ''}`);
-  },
+  getCareerStats: () => jsonFetch<CareerStats>('/api/stats'),
   updateCareerGoal: (goal: {
     platform: 'tenhou' | 'majsoul';
     current_rank_id: string;
@@ -269,85 +262,6 @@ export const api = {
     jsonFetch<{ goal: CareerStats['goal']; stats: CareerStats }>('/api/stats/goal', {
       method: 'PUT',
       body: JSON.stringify(goal),
-    }),
-  searchMajsoulPlayers: (q: string) =>
-    jsonFetch<{ items: import('./types').MajsoulSearchHit[] }>(
-      `/api/stats/majsoul/search?q=${encodeURIComponent(q)}`,
-    ),
-  bindMajsoulAccount: (payload: { account_id: number; nickname?: string; label?: string; modes?: string }) =>
-    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/majsoul', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  bindTenhouAccount: (payload: {
-    tenhou_name: string;
-    label?: string;
-    min_level?: number;
-    play_length?: number;
-    manual_hand_overlay?: Record<string, number>;
-  }) =>
-    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/tenhou', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  syncTenhouLogs: (payload: { tenhou_name: string; log_urls: string[] | string; label?: string }) =>
-    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/tenhou-logs', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  uploadTenhouMjlogFiles: (payload: {
-    tenhou_name: string;
-    xml_files: { filename: string; content: string }[];
-    label?: string;
-  }) =>
-    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/tenhou-mjlog-files', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  syncMajsoulClientJson: (payload: Record<string, unknown>) =>
-    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/majsoul-client-sync', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  ocrStatsScreenshots: (images: string[], platformHint = 'majsoul') =>
-    jsonFetch<{ parsed: Record<string, unknown> }>('/api/stats/ocr-screenshot', {
-      method: 'POST',
-      body: JSON.stringify({ images, platform_hint: platformHint }),
-    }),
-  importTenhouReplay: (url: string, playerName?: string) =>
-    jsonFetch<{ replay_id: string; meta: Record<string, unknown> }>('/api/replays/import-tenhou', {
-      method: 'POST',
-      body: JSON.stringify({ url, player_name: playerName }),
-    }),
-  saveManualAccount: (payload: Record<string, unknown>) =>
-    jsonFetch<{ account: Record<string, unknown> }>('/api/stats/accounts/manual', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  syncAccount: (accountId: string) =>
-    jsonFetch<{ account: Record<string, unknown> }>(
-      `/api/stats/accounts/${encodeURIComponent(accountId)}/sync`,
-      { method: 'POST' },
-    ),
-  syncAllAccounts: () =>
-    jsonFetch<{ updated: string[]; errors: { id: string; label: string; error: string }[] }>(
-      '/api/stats/accounts/sync-all',
-      { method: 'POST' },
-    ),
-  patchAccount: (
-    accountId: string,
-    patch: { enabled?: boolean; label?: string; manual_hand_overlay?: Record<string, number> },
-  ) =>
-    jsonFetch<{ account: Record<string, unknown> }>(
-      `/api/stats/accounts/${encodeURIComponent(accountId)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      },
-    ),
-  deleteAccount: (accountId: string) =>
-    jsonFetch<{ deleted: boolean }>(`/api/stats/accounts/${encodeURIComponent(accountId)}`, {
-      method: 'DELETE',
     }),
 
   // Yaku & Yakuman Arcade Playground

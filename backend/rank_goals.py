@@ -144,7 +144,7 @@ MAJSOUL_RANKS: list[RankTier] = [
     RankTier("ms_adept_1", "majsoul", 4, "雀士 1星", "银之间", 300, 600, 0, (70, 30, -10, -50), (40, 20, 0, 0), 20, _tier_benchmarks("beginner"), "进入银之间：开始有真实 4 位扣分，面对先制立直不要无脑硬冲。"),
     RankTier("ms_adept_2", "majsoul", 5, "雀士 2星", "银之间", 400, 800, 0, (70, 30, -10, -70), (40, 20, 0, 0), 40, _tier_benchmarks("intermediate_low"), "银之间 4 位罚分加倍：优先巩固 5 块理论牌效与立直攻防平衡。"),
     RankTier("ms_adept_3", "majsoul", 6, "雀士 3星", "银之间", 500, 1000, 0, (70, 30, -10, -90), (40, 20, 0, 0), 60, _tier_benchmarks("intermediate_low"), "冲刺雀杰进金之间！银间四位合计约扣 90pt：把放铳率压进 14.8% 内、和牌率稳在 21.5%+，基本稳稳升杰。"),
-    RankTier("ms_expert_1", "majsoul", 7, "雀杰 1星", "金之间", 600, 1200, 0, (110, 50, -10, -110), (80, 40, 0, 0), 80, _tier_benchmarks("intermediate_high"), "踏入金之间（牌谱屋开始自动收录）：对手提速明显，需要兼顾副露速攻与安全牌留存。"),
+    RankTier("ms_expert_1", "majsoul", 7, "雀杰 1星", "金之间", 600, 1200, 0, (110, 50, -10, -110), (80, 40, 0, 0), 80, _tier_benchmarks("intermediate_high"), "踏入金之间：对手提速明显，需要兼顾副露速攻与安全牌留存。"),
     RankTier("ms_expert_2", "majsoul", 8, "雀杰 2星", "金之间", 700, 1400, 0, (110, 50, -10, -130), (80, 40, 0, 0), 100, _tier_benchmarks("intermediate_high"), "金之间四位扣分已超过一位收益：减少愚形追立与低打点对攻，把和铳差拉到 +8% 以上。"),
     RankTier("ms_expert_3", "majsoul", 9, "雀杰 3星", "金之间", 1000, 2000, 0, (110, 50, -10, -150), (80, 40, 0, 0), 120, _tier_benchmarks("intermediate_high"), "冲刺雀豪进玉之间！控制吃四率 ≤ 22%、放铳率 ≤ 13.8%，学会南场看分差定攻守策略。"),
     RankTier("ms_master_1", "majsoul", 10, "雀豪 1星", "玉之间", 1400, 2800, 0, (140, 65, -10, -195), (110, 55, 0, 0), 165, _tier_benchmarks("advanced"), "初入「地狱玉」：四位约扣 195pt，必须强化立直应对、中盘兜牌与副露后的守备留安。"),
@@ -157,34 +157,6 @@ MAJSOUL_RANKS: list[RankTier] = [
 ]
 
 RANK_BY_ID: dict[str, RankTier] = {r.id: r for r in TENHOU_RANKS + MAJSOUL_RANKS}
-
-# Mapping from amae-koromo level.id (10101..10601) -> our RankTier.id
-MAJSOUL_LEVEL_ID_MAP: dict[int, str] = {
-    10101: "ms_novice_1",
-    10102: "ms_novice_2",
-    10103: "ms_novice_3",
-    10201: "ms_adept_1",
-    10202: "ms_adept_2",
-    10203: "ms_adept_3",
-    10301: "ms_expert_1",
-    10302: "ms_expert_2",
-    10303: "ms_expert_3",
-    10401: "ms_master_1",
-    10402: "ms_master_2",
-    10403: "ms_master_3",
-    10501: "ms_saint_1",
-    10502: "ms_saint_2",
-    10503: "ms_saint_3",
-    10601: "ms_celestial",
-}
-
-
-def majsoul_level_label(level_id: int) -> str:
-    if level_id >= 10601:
-        lv = level_id - 10600
-        return f"魂天 Lv.{lv}" if lv > 1 else "魂天"
-    rid = MAJSOUL_LEVEL_ID_MAP.get(level_id)
-    return RANK_BY_ID[rid].name if rid and rid in RANK_BY_ID else f"段位({level_id})"
 
 
 def get_rank_catalogs() -> dict[str, list[dict[str, Any]]]:

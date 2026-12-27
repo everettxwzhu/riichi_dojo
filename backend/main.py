@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -12,21 +12,6 @@ from pydantic import BaseModel
 
 from backend.engines.mortal_engine import discover_mortal_models, download_mortal_model
 from backend.engines.registry import create_seat_engine, list_engines
-from backend.external_sync import (
-    AMAE_DEFAULT_MODES,
-    add_or_sync_majsoul_account,
-    add_or_sync_tenhou_account,
-    add_or_update_manual_account,
-    delete_saved_account,
-    import_majsoul_client_sync,
-    save_career_goal,
-    search_majsoul_players,
-    sync_all_external_accounts,
-    sync_existing_account,
-    sync_tenhou_logs_for_account,
-    sync_tenhou_xml_files_for_account,
-    update_account_meta,
-)
 from backend.game_manager import GameManager, mask_event_for_player
 from backend.k_session import KRulesConfig, k_session_store
 from backend.league import LeagueCreateConfig, league_store
@@ -59,9 +44,7 @@ from backend.reviewer import (
     run_ai_review,
     run_divergence_review,
 )
-from backend.screenshot_ocr import ocr_screenshots_base64
-from backend.stats import compute_career_stats
-from backend.tenhou_mjlog import import_tenhou_url_as_local_replay
+from backend.stats import compute_career_stats, save_career_goal
 from backend.training import (
     generate_chinitsu_problem,
     generate_nanikiru_problem,
@@ -88,27 +71,12 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="雀道 Riichi Dojo", lifespan=lifespan)
 
-@app.middleware("http")
-async def allow_cors_and_private_network(request, call_next):
-    """Allow local browser bookmarklets from HTTPS Majsoul/Tenhou tabs to sync cleanly to localhost (incl. Chrome PNA)."""
-    origin = request.headers.get("origin") or "*"
-    if request.method == "OPTIONS":
-        req_headers = request.headers.get("access-control-request-headers") or "Content-Type"
-        return Response(
-            status_code=204,
-            headers={
-                "Access-Control-Allow-Origin": origin,
-                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-                "Access-Control-Allow-Headers": req_headers,
-                "Access-Control-Allow-Private-Network": "true",
-                "Access-Control-Max-Age": "600",
-                "Vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network",
-            },
-        )
-    response = await call_next(request)
-    response.headers["Access-Control-Allow-Origin"] = origin
-    response.headers["Access-Control-Allow-Private-Network"] = "true"
-    return response
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/api/health")
@@ -808,254 +776,15 @@ class CareerGoalUpdateRequest(BaseModel):
     current_pt: int = 500
 
 
-class MajsoulBindRequest(BaseModel):
-    account_id: int
-    nickname: str = ""
-    label: str = ""
-    modes: str = AMAE_DEFAULT_MODES
-
-
-class TenhouBindRequest(BaseModel):
-    tenhou_name: str
-    label: str = ""
-    min_level: int = 0
-    play_length: int = 0  # 0=all, 1=east, 2=hanchan
-    manual_hand_overlay: Optional[dict[str, Any]] = None
-
-
-class ManualAccountRequest(BaseModel):
-    id: Optional[str] = None
-    source_type: str = "manual"
-    platform: str = "majsoul"
-    nickname: str
-    label: str = ""
-    level_label: str = ""
-    rank_id: str = ""
-    current_pt: Optional[int] = None
-    rank1: int = 0
-    rank2: int = 0
-    rank3: int = 0
-    rank4: int = 0
-    rank1_rate: float = 0.0
-    rank2_rate: float = 0.0
-    rank3_rate: float = 0.0
-    rank4_rate: float = 0.0
-    total_matches: int = 0
-    total_kyokus: int = 0
-    avg_rank: float = 0.0
-    win_rate: float = 0.0
-    deal_in_rate: float = 0.0
-    riichi_rate: float = 0.0
-    call_rate: float = 0.0
-    tsumo_share: float = 0.0
-    avg_win_points: int = 0
-    avg_deal_in_points: int = 0
-    avg_win_turn: float = 0.0
-    draw_tenpai_rate: float = 0.0
-    riichi_win_rate: float = 0.0
-    bust_rate: float = 0.0
-    sync_goal: bool = False
-
-
-class ScreenshotOcrRequest(BaseModel):
-    images: list[str]
-    platform_hint: str = "majsoul"
-
-
-class AccountPatchRequest(BaseModel):
-    enabled: Optional[bool] = None
-    label: Optional[str] = None
-    manual_hand_overlay: Optional[dict[str, Any]] = None
-
-
 @app.get("/api/stats")
-async def get_career_stats(
-    scope: str = "all",
-    include_local: bool = True,
-    account_ids: Optional[str] = None,
-) -> dict[str, Any]:
-    ids_list = [x.strip() for x in account_ids.split(",") if x.strip()] if account_ids else None
-    return compute_career_stats(scope=scope, include_local=include_local, account_ids=ids_list)
+async def get_career_stats() -> dict[str, Any]:
+    return compute_career_stats()
 
 
 @app.put("/api/stats/goal")
 async def update_career_goal(req: CareerGoalUpdateRequest) -> dict[str, Any]:
     saved = save_career_goal(req.model_dump())
     return {"goal": saved, "stats": compute_career_stats()}
-
-
-@app.get("/api/stats/majsoul/search")
-async def search_majsoul(q: str = "") -> dict[str, Any]:
-    try:
-        items = await search_majsoul_players(q)
-        return {"items": items}
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e))
-
-
-@app.post("/api/stats/accounts/majsoul")
-async def bind_majsoul_account(req: MajsoulBindRequest) -> dict[str, Any]:
-    try:
-        acc = await add_or_sync_majsoul_account(
-            account_id=req.account_id,
-            nickname=req.nickname,
-            label=req.label,
-            modes=req.modes,
-        )
-        return {"account": acc}
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e))
-
-
-@app.post("/api/stats/accounts/tenhou")
-async def bind_tenhou_account(req: TenhouBindRequest) -> dict[str, Any]:
-    try:
-        acc = await add_or_sync_tenhou_account(
-            tenhou_name=req.tenhou_name,
-            label=req.label,
-            min_level=req.min_level,
-            play_length=req.play_length,
-            manual_hand_overlay=req.manual_hand_overlay,
-        )
-        return {"account": acc}
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e))
-
-
-class TenhouLogImportRequest(BaseModel):
-    tenhou_name: str
-    log_urls: list[str] | str
-    label: str = ""
-
-
-class ReplayTenhouImportRequest(BaseModel):
-    url: str
-    player_name: Optional[str] = None
-
-
-@app.post("/api/replays/import-tenhou")
-async def import_tenhou_replay(req: ReplayTenhouImportRequest) -> dict[str, Any]:
-    try:
-        payload = await import_tenhou_url_as_local_replay(req.url, player_name=req.player_name)
-        return {"replay_id": payload["replay_id"], "meta": {k: v for k, v in payload.items() if k != "events"}}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"导入天凤牌谱失败: {e}")
-
-
-class TenhouXmlUploadRequest(BaseModel):
-    tenhou_name: str
-    xml_files: list[dict[str, str]]  # [{ "filename": "...", "content": "<mjloggm ...>" }]
-    label: str = ""
-
-
-@app.post("/api/stats/accounts/tenhou-mjlog-files")
-async def upload_tenhou_mjlog_files(req: TenhouXmlUploadRequest) -> dict[str, Any]:
-    try:
-        acc = await sync_tenhou_xml_files_for_account(
-            tenhou_name=req.tenhou_name,
-            xml_files=req.xml_files,
-            label=req.label,
-        )
-        return {"account": acc}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/stats/accounts/tenhou-logs")
-async def bind_tenhou_logs(req: TenhouLogImportRequest) -> dict[str, Any]:
-    try:
-        acc = await sync_tenhou_logs_for_account(
-            tenhou_name=req.tenhou_name,
-            raw_logs=req.log_urls,
-            label=req.label,
-        )
-        return {"account": acc}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e))
-
-
-@app.post("/api/stats/accounts/majsoul-client-sync")
-async def sync_majsoul_from_web_client(payload: dict[str, Any]) -> dict[str, Any]:
-    try:
-        acc = import_majsoul_client_sync(payload)
-        return {"account": acc}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"解析雀魂网页同步数据失败: {e}")
-
-
-@app.post("/api/stats/ocr-screenshot")
-async def ocr_stats_screenshot(req: ScreenshotOcrRequest) -> dict[str, Any]:
-    try:
-        parsed = await ocr_screenshots_base64(req.images, platform_hint=req.platform_hint)
-        return {"parsed": parsed}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"截图 OCR 识别失败: {e}")
-
-
-@app.post("/api/stats/accounts/manual")
-async def save_manual_account(req: ManualAccountRequest) -> dict[str, Any]:
-    acc = add_or_update_manual_account(req.model_dump())
-    if req.sync_goal and req.rank_id:
-        from backend.rank_goals import MAJSOUL_RANKS, TENHOU_RANKS
-        plat = "tenhou" if req.platform == "tenhou" else "majsoul"
-        lst = TENHOU_RANKS if plat == "tenhou" else MAJSOUL_RANKS
-        cur = next((r for r in lst if r.id == req.rank_id), None)
-        if cur:
-            nxt = next((r for r in lst if r.order > cur.order), lst[-1])
-            save_career_goal({
-                "platform": plat,
-                "current_rank_id": cur.id,
-                "target_rank_id": nxt.id,
-                "current_pt": req.current_pt if req.current_pt is not None else cur.init_pt,
-            })
-    return {"account": acc}
-
-
-@app.post("/api/stats/accounts/sync-all")
-async def sync_all_accounts() -> dict[str, Any]:
-    return await sync_all_external_accounts()
-
-
-@app.post("/api/stats/accounts/{account_id}/sync")
-async def sync_one_account(account_id: str) -> dict[str, Any]:
-    try:
-        acc = await sync_existing_account(account_id)
-        return {"account": acc}
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e))
-
-
-@app.patch("/api/stats/accounts/{account_id}")
-async def patch_account(account_id: str, req: AccountPatchRequest) -> dict[str, Any]:
-    try:
-        acc = update_account_meta(account_id, req.model_dump(exclude_none=True))
-        return {"account": acc}
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-
-
-@app.delete("/api/stats/accounts/{account_id}")
-async def remove_account(account_id: str) -> dict[str, Any]:
-    ok = delete_saved_account(account_id)
-    if not ok:
-        raise HTTPException(status_code=404, detail="未找到该账号")
-    return {"deleted": True, "account_id": account_id}
 
 
 # --- Yaku & Yakuman Playground (役满 / 名役体验馆) ---
